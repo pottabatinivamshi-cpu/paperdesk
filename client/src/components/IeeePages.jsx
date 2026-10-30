@@ -7,249 +7,246 @@ import { useEditor } from './EditorContext.js';
 // IEEEtran conference geometry on US Letter, in CSS pixels (96 per inch).
 const IN = 96;
 const BODY_H = (11 - 0.75 - 1) * IN; // 9.25in of text height
-const FUDGE = 6; // keep a little slack so a page never overflows
+const FUDGE = 1; // rounding room; heights below are measured, not guessed
 
+// Blocks that may break between lines and carry on in the next column or page.
 const BREAKABLE = new Set(['paragraph', 'list', 'abstract', 'ack', 'refs']);
-// Blocks that may also carry on from the bottom of one page to the top of the next.
-const PAGE_SPLIT = new Set(['paragraph', 'list']);
-const MIN_LINES_PX = 30; // don't start a paragraph with less than two lines of room
 
-function itemsOf(paper, view) {
+function itemsOf(paper) {
   const items = [{ key: 'abstract', kind: 'abstract' }];
-  paper.blocks.forEach((b, i) => items.push({ key: b.id, kind: b.type, block: b, index: i, wide: (b.type === 'figure' || b.type === 'table') && b.wide }));
-  if (view === 'ieee' && (paper.acknowledgment || '').trim()) items.push({ key: 'ack', kind: 'ack' });
+  paper.blocks.forEach((b, i) => items.push({ key: b.id, kind: b.type, block: b, index: i, wide: (b.type === 'figure' || b.type === 'table') && !!b.wide }));
+  if ((paper.acknowledgment || '').trim()) items.push({ key: 'ack', kind: 'ack' });
   const n = (paper.references || []).length;
-  if (view === 'ieee' && n > 1) {
+  if (n > 1) {
     for (let r = 0; r < n; r++) items.push({ key: `refs:${r}`, kind: 'refs', ref: r, first: r === 0, last: r === n - 1 });
   } else items.push({ key: 'refs', kind: 'refs' });
   return items;
 }
 
-// Height of an element even when the browser has split it across two columns.
+// Height of an item and the vertical position of each of its text lines, relative to its top.
+// Every item is drawn whole at its real width (pieces are clipped windows onto it), so these
+// numbers are the same wherever the item ends up on the page.
 function measure(el) {
-  if (!el) return 0;
-  const cs = getComputedStyle(el);
-  const rects = el.getClientRects();
-  let h = 0;
-  for (const r of rects) h += r.height;
-  return h + parseFloat(cs.marginTop || 0) + parseFloat(cs.marginBottom || 0);
+  const box = el.getBoundingClientRect();
+  const rects = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest('.no-print, .block-gutter') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  let node;
+  while ((node = walker.nextNode())) {
+    if (!node.length || !node.data.trim()) continue;
+    const r = document.createRange();
+    r.selectNodeContents(node);
+    for (const rc of r.getClientRects()) if (rc.width && rc.height) rects.push([rc.top - box.top, rc.bottom - box.top]);
+  }
+  rects.sort((a, b) => a[0] - b[0]);
+  const lines = [];
+  for (const [t, b] of rects) {
+    const last = lines[lines.length - 1];
+    if (last && t < last.bottom - 2) last.bottom = Math.max(last.bottom, b);
+    else lines.push({ top: t, bottom: b });
+  }
+  return { h: box.height, lines };
 }
 
-// Two-column fill that treats figures and tables as floats, the way LaTeX does.
-// Paragraphs may run from the left column into the right one; headings and equations stay
-// whole and in order. A figure or table that doesn't fit where it was written waits for the
-// next column (or page, for a both-columns one) while the text after it fills the gap.
-// Returns one list of item indexes per page, in the order they should be drawn.
-function paginate(heights, kinds, wides, firstH, slackFor = () => 0) {
+// Lay the items out page by page and column by column, the way IEEEtran does:
+//  - text fills a column, then the next; a paragraph can break between any two lines,
+//    including from the bottom of one page to the top of the next;
+//  - a figure or table that doesn't fit waits for the next column while the text after it
+//    fills the gap (a float), and a both-columns one waits for the top of the next page.
+// A page is { wides: [key], cols: [[piece], [piece]] }; a piece is { key, s, e } showing
+// the slice s..e (in px) of that item, or the whole item when s and e are left out.
+function paginate(items, m, firstH) {
   const pages = [];
-  let cur = [];
-  let pageNo = 0;
-  let H = firstH;
-  let col = 1;
-  let used = 0;
-  const queue = []; // floats waiting for room
-  const hOf = (i) => heights[i] + 1;
-  const cap = () => H - FUDGE - slackFor(pageNo);
-  const isFloat = (i) => kinds[i] === 'figure' || kinds[i] === 'table';
-  const atPageTop = () => col === 1 && used === 0;
-
-  const closePage = () => {
-    pages.push(cur);
-    cur = [];
-    pageNo++;
-    H = BODY_H;
-    col = 1;
+  let page;
+  let H;
+  let col;
+  let used;
+  const queue = [];
+  const newPage = (first) => {
+    page = { wides: [], cols: [[], []] };
+    pages.push(page);
+    H = first ? firstH : BODY_H;
+    col = 0;
     used = 0;
   };
+  newPage(true);
+  const cap = () => H - FUDGE;
+  const pageTop = () => col === 0 && used === 0 && !page.cols[0].length;
+  const isFloat = (it) => it.kind === 'figure' || it.kind === 'table';
+  const put = (piece, h) => { page.cols[col].push(piece); used += h; };
 
-  // Place waiting floats at the current spot (called at the top of a column or page).
+  const MIN_COL = 40; // a column with less room than this (under a tall band) is skipped
+  // Place waiting floats: both-columns ones only at the top of a page (and only while some
+  // room stays for text), one-column ones wherever they fit. Each kind keeps its own order.
   const flush = () => {
-    while (queue.length) {
-      const j = queue[0];
-      if (wides[j]) {
-        if (!atPageTop()) break; // both-columns floats only go at the top of a page
-        cur.push(j);
-        H = Math.max(80, H - hOf(j));
-      } else if (used + hOf(j) <= cap() || used === 0) {
-        cur.push(j);
-        used = Math.min(cap(), used + hOf(j)); // an oversized one just fills the column
-      } else break;
-      queue.shift();
+    for (let q = 0; q < queue.length;) {
+      const it = queue[q];
+      const { h } = m.get(it.key);
+      if (it.wide && pageTop() && (!page.wides.length || H - h >= 120)) {
+        page.wides.push(it.key);
+        H = Math.max(0, H - h);
+        queue.splice(q, 1);
+      } else if (it.wide) {
+        break; // later wide ones wait behind this one
+      } else q++;
+    }
+    for (let q = 0; q < queue.length;) {
+      const it = queue[q];
+      if (it.wide) { q++; continue; }
+      const { h } = m.get(it.key);
+      if (cap() < MIN_COL) break;
+      if (used + h <= cap()) put({ key: it.key }, h);
+      else if (used === 0) put({ key: it.key, s: 0, e: cap() }, cap()); // taller than a column
+      else break;
+      queue.splice(q, 1);
     }
   };
-
-  const nextColumn = () => {
-    if (col === 1) { col = 2; used = 0; } else closePage();
+  const nextCol = () => {
+    if (col === 0) { col = 1; used = 0; } else newPage(false);
     flush();
   };
-
-  // Put out every waiting float before the paper moves on (used before the references).
-  const drain = () => {
-    let guard = 0;
-    while (queue.length && guard++ < 200) {
-      const before = queue.length;
+  // Put out waiting floats before the paper moves on. Before the references only the
+  // one-column ones are forced out; both-columns ones go to the next page top as in LaTeX.
+  const drain = (all) => {
+    for (let guard = 0; guard < 400; guard++) {
+      const left = queue.filter((it) => all || !it.wide).length;
+      if (!left) return;
       flush();
-      if (queue.length === before) nextColumn();
+      if (queue.filter((it) => all || !it.wide).length === left) nextCol();
     }
   };
 
-  const place = (i) => {
-    const hh = hOf(i);
-    for (let tries = 0; tries < 4; tries++) {
-      const c = cap();
-      if (used + hh <= c) { cur.push(i); used += hh; return; }
-      if (BREAKABLE.has(kinds[i])) {
-        // Let the paragraph run on into the right column, then drop waiting floats under it.
-        if (col === 1 && hh - (c - used) <= c) {
-          cur.push(i);
-          col = 2;
-          used = hh - (c - used);
-          flush();
-          return;
-        }
-        // Bottom of the right column: show what fits here and carry the rest to the next page.
-        // Item ~i (a negative number) is the continuation; it is clipped to the unseen lines.
-        if (col === 2 && PAGE_SPLIT.has(kinds[i]) && c - used >= MIN_LINES_PX && hh - (c - used) <= BODY_H - FUDGE - 24) {
-          const rest = hh - (c - used);
-          cur.push(i);
-          closePage();
-          cur.push(~i);
-          used = rest;
-          flush();
-          return;
-        }
-      } else if (isFloat(i)) {
-        queue.push(i); // wait for the next column; text keeps filling this one
+  const place = (it) => {
+    const { h, lines } = m.get(it.key);
+    const breakable = BREAKABLE.has(it.kind) && lines.length > 1;
+    let s = 0;
+    for (let guard = 0; guard < 400; guard++) {
+      if (used === 0 && cap() < MIN_COL) { nextCol(); continue; }
+      const avail = cap() - used;
+      if (h - s <= avail) {
+        put(s === 0 ? { key: it.key } : { key: it.key, s, e: h }, h - s);
         return;
       }
-      if (atPageTop() && !cur.some((k) => !wides[k])) {
-        // Taller than an empty page: give it the page and move on.
-        cur.push(i);
-        closePage();
-        flush();
+      if (breakable) {
+        // The last line that still fits in this column.
+        let j = -1;
+        for (let k = 0; k < lines.length; k++) {
+          if (lines[k].top < s - 1) continue;
+          if (lines[k].bottom - s <= avail) j = k;
+          else break;
+        }
+        if (j >= 0 && j < lines.length - 1) {
+          put({ key: it.key, s, e: lines[j].bottom }, lines[j].bottom - s);
+          s = lines[j + 1].top;
+          nextCol();
+          continue;
+        }
+      } else if (s === 0 && isFloat(it) && used > 0) {
+        queue.push(it); // wait for the next column; the text after it fills this one
         return;
       }
-      nextColumn();
+      if (used === 0) {
+        // Taller than an empty column: show what fits and move on.
+        put(s === 0 ? { key: it.key, s: 0, e: avail } : { key: it.key, s, e: s + avail }, avail);
+        nextCol();
+        return;
+      }
+      nextCol();
     }
-    cur.push(i); // give up gracefully rather than loop
-    used += hh;
   };
 
-  for (let i = 0; i < heights.length; i++) {
-    if ((kinds[i] === 'refs' || kinds[i] === 'ack') && kinds[i - 1] !== 'refs') drain();
-    if (wides[i]) {
-      if (atPageTop() && !queue.length) {
-        cur.push(i);
-        H = Math.max(80, H - hOf(i));
-      } else queue.push(i);
-      continue;
+  items.forEach((it, i) => {
+    if ((it.kind === 'refs' || it.kind === 'ack') && items[i - 1]?.kind !== 'refs') drain(false);
+    if (it.wide) {
+      queue.push(it);
+      if (pageTop()) flush();
+      return;
     }
-    if (isFloat(i) && queue.length) { queue.push(i); continue; } // keep figure order
-    place(i);
-  }
-  drain();
-  if (cur.length || !pages.length) pages.push(cur);
+    if (isFloat(it) && queue.some((q) => !q.wide)) { queue.push(it); return; } // keep figures in order
+    place(it);
+  });
+  drain(true);
+  while (pages.length > 1 && !pages[pages.length - 1].wides.length && !pages[pages.length - 1].cols.some((c) => c.length)) pages.pop();
   return pages;
 }
 
-// Remember where the caret is, so a block that moves to another page keeps it.
+// Remember where the caret is, so a block that moves to another column keeps it.
 function saveCaret() {
   const sel = window.getSelection();
   const el = document.activeElement;
   if (!sel?.rangeCount || !el?.classList?.contains('editable')) return null;
-  const host = el.closest('[data-item]');
+  const host = el.closest('[data-item],[data-cont]');
   if (!host) return null;
   const all = [...host.querySelectorAll('.editable')];
   const pre = document.createRange();
   pre.selectNodeContents(el);
   const r = sel.getRangeAt(0);
   pre.setEnd(r.startContainer, r.startOffset);
-  return { item: host.dataset.item, idx: all.indexOf(el), offset: pre.toString().length };
+  return { item: host.dataset.item || host.dataset.cont, idx: all.indexOf(el), offset: pre.toString().length };
 }
 
 function restoreCaret(saved) {
   if (!saved) return;
-  const host = document.querySelector(`[data-item="${CSS.escape(saved.item)}"]`);
-  const el = host?.querySelectorAll('.editable')[saved.idx];
-  if (!el || document.activeElement === el) return;
-  el.focus();
-  let left = saved.offset;
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  let node;
-  while ((node = walker.nextNode())) {
-    if (left <= node.length) {
-      const r = document.createRange();
-      r.setStart(node, left);
-      r.collapse(true);
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(r);
-      return;
-    }
-    left -= node.length;
-  }
-}
-
-// Lines of text inside a block, as a sorted list of distinct line tops per column.
-function lineTops(el, clip) {
-  const seen = new Map();
-  for (const ed of el.querySelectorAll('.editable')) {
-    const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+  // Prefer the piece of the block that holds that point of the text.
+  const hosts = [...document.querySelectorAll(`[data-item="${CSS.escape(saved.item)}"],[data-cont="${CSS.escape(saved.item)}"]`)];
+  if (!hosts.length) return;
+  let target = null;
+  let textNode = null;
+  let offset = 0;
+  for (const host of hosts) {
+    const el = host.querySelectorAll('.editable')[saved.idx];
+    if (!el) continue;
+    let left = saved.offset;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     let node;
+    let found = null;
     while ((node = walker.nextNode())) {
-      if (!node.length) continue;
-      const r = document.createRange();
-      r.selectNodeContents(node);
-      for (const rc of r.getClientRects()) {
-        if (!rc.width) continue;
-        if (clip && (rc.left >= clip.right - 2 || rc.right <= clip.left)) continue;
-        const colKey = clip ? (rc.left < clip.left + clip.width / 2 ? 0 : 1) : 0;
-        const top = Math.round(rc.top);
-        const key = `${colKey}:${Math.round(top / 4)}`;
-        if (!seen.has(key)) seen.set(key, top);
-      }
+      if (left <= node.length) { found = node; break; }
+      left -= node.length;
     }
+    const clip = host.closest('.piece')?.getBoundingClientRect();
+    if (found && clip) {
+      const rr = document.createRange();
+      rr.setStart(found, left);
+      rr.collapse(true);
+      const pos = rr.getClientRects()[0] || found.parentElement.getBoundingClientRect();
+      const inside = pos.top >= clip.top - 1 && pos.bottom <= clip.bottom + 1;
+      if (inside || !target) { target = el; textNode = found; offset = left; }
+      if (inside) break;
+    } else if (!target) target = el;
   }
-  return [...seen.values()].sort((a, b) => a - b);
+  if (!target || document.activeElement === target) return;
+  target.focus();
+  if (!textNode) return;
+  const r = document.createRange();
+  r.setStart(textNode, offset);
+  r.collapse(true);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
 }
 
-// A continuation shows a block again on the next page, scrolled past the lines the
-// previous page already showed. The number of lines is read from the real layout.
-function clipContinuations(root) {
-  for (const wrap of root.querySelectorAll('.flow-item.cont')) {
-    const inner = wrap.firstElementChild;
-    const src = root.querySelector(`[data-item="${CSS.escape(wrap.dataset.cont)}"]`);
-    if (!inner || !src) continue;
-    inner.style.marginTop = '0px';
-    wrap.style.height = 'auto';
-    const cols = src.closest('.body-cols')?.getBoundingClientRect();
-    const shown = lineTops(src, cols).length;
-    const tops = lineTops(inner, null);
-    const full = inner.getBoundingClientRect();
-    if (shown >= tops.length) { wrap.style.height = '0px'; continue; }
-    const cut = shown <= 0 ? 0 : tops[shown] - full.top;
-    inner.style.marginTop = `${-cut}px`;
-    wrap.style.height = `${Math.max(0, full.height - cut)}px`;
-  }
-}
-
-function Item({ it, total, cont }) {
-  if (cont) {
-    return (
-      <div data-cont={it.key} className="flow-item cont">
-        <div className="cont-inner"><Block block={it.block} index={it.index} total={total} /></div>
-      </div>
-    );
-  }
-  if (it.kind === 'abstract') return <div data-item="abstract" className="flow-item"><Abstract /></div>;
-  if (it.kind === 'ack') return <div data-item="ack" className="flow-item"><Acknowledgment /></div>;
+function Content({ it, total }) {
+  if (it.kind === 'abstract') return <Abstract />;
+  if (it.kind === 'ack') return <Acknowledgment />;
   if (it.kind === 'refs') {
-    if (it.ref === undefined) return <div data-item="refs" className="flow-item"><References /></div>;
-    return <div data-item={it.key} className="flow-item"><References from={it.ref} to={it.ref + 1} first={it.first} last={it.last} /></div>;
+    return it.ref === undefined ? <References /> : <References from={it.ref} to={it.ref + 1} first={it.first} last={it.last} />;
   }
+  return <Block block={it.block} index={it.index} total={total} />;
+}
+
+// One window onto an item. The first piece of each item carries data-item (it is what gets
+// measured); later pieces are copies shifted up so they start where the last one stopped.
+function Piece({ it, piece, total }) {
+  const split = piece.s !== undefined;
+  const first = !split || piece.s === 0;
+  const attrs = first ? { 'data-item': it.key } : { 'data-cont': it.key };
   return (
-    <div data-item={it.key} className={`flow-item ${it.wide ? 'span-all' : ''}`}>
-      <Block block={it.block} index={it.index} total={total} />
+    <div className={`piece ${split ? 'split' : ''} ${first ? '' : 'cont'}`} style={split ? { height: `${piece.e - piece.s}px` } : undefined}>
+      <div {...attrs} className={`flow-item ${it.wide ? 'span-all' : ''}`} style={split && piece.s ? { marginTop: `${-piece.s}px` } : undefined}>
+        <Content it={it} total={total} />
+      </div>
     </div>
   );
 }
@@ -257,87 +254,52 @@ function Item({ it, total, cont }) {
 export default function IeeePages() {
   const ed = useEditor();
   const { paper } = ed;
-  const items = itemsOf(paper, 'ieee');
+  const items = itemsOf(paper);
+  const byKey = new Map(items.map((it) => [it.key, it]));
+  const itemsKey = items.map((it) => `${it.key}${it.wide ? '*' : ''}`).join('|');
   const [pages, setPages] = useState(null);
   const frontRef = useRef(null);
   const rootRef = useRef(null);
   const caretRef = useRef(null);
-  const slackRef = useRef({}); // extra room per page, only for pages that spilled over
-  // Layout passes since the last real change. Two layouts can measure each other into a
-  // ping-pong; this cap stops that from turning into an endless render loop.
-  const passRef = useRef(0);
-  const MAX_PASSES = 30; // stays under React's limit of 50 nested updates
-  const kick = () => { passRef.current = 0; setTick((n) => n + 1); };
+  const syncRef = useRef(0); // re-layouts in a row; heights don't depend on layout, so 1-2 is normal
   const [tick, setTick] = useState(0);
   const [frontH, setFrontH] = useState(0);
 
-  // Re-measure shortly after edits stop, and whenever images finish loading.
+  // Re-measure shortly after typing stops, and when images or fonts finish loading.
   useEffect(() => {
-    const t = setTimeout(() => {
-      slackRef.current = {};
-      kick();
-    }, 350);
+    const t = setTimeout(() => setTick((n) => n + 1), 300);
     return () => clearTimeout(t);
   }, [paper]);
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    const onLoad = (e) => e.target.tagName === 'IMG' && kick();
+    const onLoad = (e) => e.target.tagName === 'IMG' && setTick((n) => n + 1);
     root.addEventListener('load', onLoad, true);
-    if (document.fonts?.ready) document.fonts.ready.then(kick);
+    if (document.fonts?.ready) document.fonts.ready.then(() => setTick((n) => n + 1));
     return () => root.removeEventListener('load', onLoad, true);
   }, []);
+
+  // Every item must appear in the current layout, or we lay everything out once to measure it.
+  const placed = new Set();
+  pages?.forEach((p) => { p.wides.forEach((k) => placed.add(k)); p.cols.forEach((c) => c.forEach((pc) => (pc.s === undefined || pc.s === 0) && placed.add(pc.key))); });
+  const stale = pages && pages.some((p) => p.wides.some((k) => !byKey.get(k)?.wide) || p.cols.some((c) => c.some((pc) => !byKey.has(pc.key) || byKey.get(pc.key).wide)));
+  const valid = pages && !stale && items.every((it) => placed.has(it.key));
 
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    if (passRef.current >= MAX_PASSES) return; // settled enough; wait for the next edit
-    const els = new Map([...root.querySelectorAll('[data-item]')].map((e) => [e.dataset.item, e]));
-    const heights = items.map((it) => measure(els.get(it.key)));
-    if (heights.some((h) => h === 0 && items.length > 1) && !pages) return;
+    if (syncRef.current > 8) { syncRef.current = 0; return; } // never loop; the next edit lays out again
     const fh = frontRef.current ? Math.ceil(frontRef.current.getBoundingClientRect().height) : 0;
-    if (fh !== frontH) setFrontH(fh);
-    const slack = slackRef.current;
-    const next = paginate(heights, items.map((i) => i.kind), items.map((i) => !!i.wide), BODY_H - fh, (p) => slack[p] || 0);
-    const same = pages && pages.length === next.length && pages.every((p, i) => p.length === next[i].length && p.every((v, k) => v === next[i][k]));
-    if (!same) {
-      passRef.current++;
-      caretRef.current = saveCaret();
-      setPages(next);
-      return;
-    }
-    // The estimate was close but a page still spills over: leave more room on that page only.
-    // A page whose last paragraph carries on to the next page overflows on purpose.
-    let grew = false;
-    [...root.querySelectorAll('.page.ieee .body-cols')].forEach((c, p) => {
-      let spills = c.scrollWidth > c.clientWidth + 2;
-      if (spills && pages[p + 1]?.[0] < 0) {
-        // Only the carried-on paragraph may run past the page; anything else pushed out is a spill,
-        // and so is the carried paragraph if none of it made it onto this page.
-        const right = c.getBoundingClientRect().right - 2;
-        const kids = [...c.querySelectorAll(':scope > .flow-item')];
-        const last = kids.pop();
-        const out = (el) => [...el.getClientRects()].every((r) => r.left >= right);
-        const some = (el) => [...el.getClientRects()].some((r) => r.left >= right);
-        spills = kids.some(some) || !last || out(last);
-      }
-      if (spills && (slack[p] || 0) < 240) {
-        slack[p] = (slack[p] || 0) + 16;
-        grew = true;
-      }
-    });
-    if (grew) {
-      // Next frame, not right now: a chain of synchronous re-layouts on a long paper can hit
-      // React's nested-update limit (error #185) even though it would settle.
-      passRef.current++;
-      requestAnimationFrame(() => setTick((n) => n + 1));
-    }
-  }, [tick, items.length, pages]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Every render: text may have changed, so recompute where each continuation starts.
-  useLayoutEffect(() => {
-    if (rootRef.current) clipContinuations(rootRef.current);
-  });
+    if (fh !== frontH) { setFrontH(fh); return; }
+    const els = new Map([...root.querySelectorAll('[data-item]')].map((e) => [e.dataset.item, e]));
+    if (items.some((it) => !els.has(it.key))) return; // not drawn yet; the measuring layout comes next
+    const m = new Map(items.map((it) => [it.key, measure(els.get(it.key))]));
+    const next = paginate(items, m, BODY_H - fh);
+    if (pages && JSON.stringify(next) === JSON.stringify(pages)) { syncRef.current = 0; return; }
+    syncRef.current++;
+    caretRef.current = saveCaret();
+    setPages(next);
+  }, [tick, itemsKey, pages, frontH]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => {
     if (caretRef.current) {
@@ -346,27 +308,47 @@ export default function IeeePages() {
     }
   }, [pages]);
 
-  // Item indexes can go stale for one render after a block is added or removed.
-  const flat = pages ? pages.flat() : [];
-  const valid = pages && flat.filter((i) => i >= 0).length === items.length && flat.every((i) => (i < 0 ? ~i : i) < items.length);
-  const layout = valid ? pages : [items.map((_, i) => i)];
-  const measuring = !valid;
   const total = paper.blocks.length;
+  const front = (
+    <div className="front" ref={frontRef}>
+      <TitleBlock />
+      <Authors />
+    </div>
+  );
+
+  if (!valid) {
+    // Measuring layout: every item drawn whole at its real width.
+    return (
+      <div className="ieee-pages" ref={rootRef}>
+        <article className="page ieee measuring">
+          {front}
+          <div className="ieee-body">
+            <div className="wide-band">{items.filter((it) => it.wide).map((it) => <Piece key={it.key} it={it} piece={{ key: it.key }} total={total} />)}</div>
+            <div className="cols"><div className="col">{items.filter((it) => !it.wide).map((it) => <Piece key={it.key} it={it} piece={{ key: it.key }} total={total} />)}</div></div>
+          </div>
+        </article>
+      </div>
+    );
+  }
 
   return (
     <div className="ieee-pages" ref={rootRef}>
-      {layout.map((list, pi) => (
+      {pages.map((pg, pi) => (
         <article className="page ieee" key={pi}>
-          {pi === 0 && (
-            <div className="front" ref={frontRef}>
-              <TitleBlock />
-              <Authors />
+          {pi === 0 && front}
+          <div className="ieee-body" style={{ height: `${pi === 0 ? BODY_H - frontH : BODY_H}px` }}>
+            {pg.wides.length > 0 && (
+              <div className="wide-band">
+                {pg.wides.map((k) => <Piece key={k} it={byKey.get(k)} piece={{ key: k }} total={total} />)}
+              </div>
+            )}
+            <div className="cols">
+              {pg.cols.map((list, ci) => (
+                <div className="col" key={ci}>
+                  {list.map((pc) => <Piece key={`${pc.key}@${pc.s || 0}`} it={byKey.get(pc.key)} piece={pc} total={total} />)}
+                </div>
+              ))}
             </div>
-          )}
-          <div className={`body-cols ${measuring ? 'measuring' : ''}`} style={measuring ? undefined : { height: `${pi === 0 ? BODY_H - frontH : BODY_H}px` }}>
-            {list.map((i) => (i < 0
-              ? <Item key={`${items[~i].key}#cont`} it={items[~i]} total={total} cont />
-              : <Item key={items[i].key} it={items[i]} total={total} />))}
           </div>
         </article>
       ))}

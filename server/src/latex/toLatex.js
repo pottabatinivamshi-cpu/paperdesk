@@ -125,7 +125,7 @@ function figure(b, ctx) {
   return [
     `\\begin{${env}}[htbp]`,
     '\\centering',
-    file ? `\\includegraphics[width=${scale.toFixed(2)}${unit}]{${file}}` : '\\fbox{\\parbox{0.8\\columnwidth}{\\centering Figure missing}}',
+    file ? `\\includegraphics[width=${scale.toFixed(2)}${unit},height=0.8\\textheight,keepaspectratio]{${file}}` : '\\fbox{\\parbox{0.8\\columnwidth}{\\centering Figure missing}}',
     `\\caption{${plain(b.caption, ctx)}}`,
     `\\label{fig${ctx.figNo}}`,
     `\\end{${env}}`,
