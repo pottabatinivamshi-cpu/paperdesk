@@ -22,9 +22,12 @@ export function Acknowledgment() {
   );
 }
 
-export default function References() {
+// In the IEEE view each entry is laid out on its own so the list can start mid-column and
+// carry on across columns and pages; `from`/`to` pick the slice, `first`/`last` the extras.
+export default function References({ from = 0, to, first = true, last = true }) {
   const ed = useEditor();
   const refs = ed.paper.references || [];
+  const end = to ?? refs.length;
   const set = (fn) => ed.setPaper((x) => ({ ...x, references: fn(x.references || []) }));
   const move = (i, d) => set((r) => {
     const n = [...r];
@@ -35,9 +38,9 @@ export default function References() {
 
   return (
     <div className="references">
-      <h2 className="blk-heading section unnumbered">References</h2>
+      {first && <h2 className="blk-heading section unnumbered">References</h2>}
       <ol className="ref-list">
-        {refs.map((r, i) => (
+        {refs.slice(from, end).map((r, k) => { const i = from + k; return (
           <li key={r.id}>
             <span className="ref-num" contentEditable={false}>[{i + 1}]</span>
             <Editable
@@ -58,12 +61,14 @@ export default function References() {
               <button title="Remove reference" onClick={() => set((x) => x.filter((y) => y.id !== r.id))}><X size={13} /></button>
             </span>
           </li>
-        ))}
+        ); })}
       </ol>
+      {last && <>
       <button className="add-ref no-print" onClick={() => set((x) => [...x, { id: uid(), text: '' }])}>
         <Plus size={15} /> Add reference
       </button>
       <p className="ref-hint no-print">Cite in the text as [1], [2]. Moving a reference changes its number, so check the citations after reordering.</p>
+      </>}
     </div>
   );
 }

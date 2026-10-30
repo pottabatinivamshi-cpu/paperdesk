@@ -15,7 +15,10 @@ function itemsOf(paper, view) {
   const items = [{ key: 'abstract', kind: 'abstract' }];
   paper.blocks.forEach((b, i) => items.push({ key: b.id, kind: b.type, block: b, index: i, wide: (b.type === 'figure' || b.type === 'table') && b.wide }));
   if (view === 'ieee' && (paper.acknowledgment || '').trim()) items.push({ key: 'ack', kind: 'ack' });
-  items.push({ key: 'refs', kind: 'refs' });
+  const n = (paper.references || []).length;
+  if (view === 'ieee' && n > 1) {
+    for (let r = 0; r < n; r++) items.push({ key: `refs:${r}`, kind: 'refs', ref: r, first: r === 0, last: r === n - 1 });
+  } else items.push({ key: 'refs', kind: 'refs' });
   return items;
 }
 
@@ -29,51 +32,109 @@ function measure(el) {
   return h + parseFloat(cs.marginTop || 0) + parseFloat(cs.marginBottom || 0);
 }
 
-// Greedy two-column fill. Paragraphs may run from the left column into the right one;
-// headings, figures, tables and equations stay whole. A block never runs across pages.
-function paginate(heights, kinds, wides, firstH, slack = 0) {
+// Two-column fill that treats figures and tables as floats, the way LaTeX does.
+// Paragraphs may run from the left column into the right one; headings and equations stay
+// whole and in order. A figure or table that doesn't fit where it was written waits for the
+// next column (or page, for a both-columns one) while the text after it fills the gap.
+// Returns one list of item indexes per page, in the order they should be drawn.
+function paginate(heights, kinds, wides, firstH, slackFor = () => 0) {
   const pages = [];
-  let start = 0;
+  let cur = [];
+  let pageNo = 0;
   let H = firstH;
   let col = 1;
   let used = 0;
-  const newPage = (i) => {
-    pages.push([start, i]);
-    start = i;
+  const queue = []; // floats waiting for room
+  const hOf = (i) => heights[i] + 1;
+  const cap = () => H - FUDGE - slackFor(pageNo);
+  const isFloat = (i) => kinds[i] === 'figure' || kinds[i] === 'table';
+  const atPageTop = () => col === 1 && used === 0;
+
+  const closePage = () => {
+    pages.push(cur);
+    cur = [];
+    pageNo++;
     H = BODY_H;
     col = 1;
     used = 0;
   };
-  for (let i = 0; i < heights.length; i++) {
-    const h = heights[i] + 1;
-    if (wides[i]) {
-      // A both-columns figure/table starts its own band at the top of a page.
-      if (i > start) newPage(i);
-      H = Math.max(80, H - h);
-      continue;
+
+  // Place waiting floats at the current spot (called at the top of a column or page).
+  const flush = () => {
+    while (queue.length) {
+      const j = queue[0];
+      if (wides[j]) {
+        if (!atPageTop()) break; // both-columns floats only go at the top of a page
+        cur.push(j);
+        H = Math.max(80, H - hOf(j));
+      } else if (used + hOf(j) <= cap() || used === 0) {
+        cur.push(j);
+        used = Math.min(cap(), used + hOf(j)); // an oversized one just fills the column
+      } else break;
+      queue.shift();
     }
-    const cap = H - FUDGE - slack;
-    if (BREAKABLE.has(kinds[i])) {
-      if (used + h <= cap) { used += h; continue; }
-      if (col === 1) {
-        const rest = h - (cap - used);
-        if (rest <= cap) { col = 2; used = rest; continue; }
+  };
+
+  const nextColumn = () => {
+    if (col === 1) { col = 2; used = 0; } else closePage();
+    flush();
+  };
+
+  // Put out every waiting float before the paper moves on (used before the references).
+  const drain = () => {
+    let guard = 0;
+    while (queue.length && guard++ < 200) {
+      const before = queue.length;
+      flush();
+      if (queue.length === before) nextColumn();
+    }
+  };
+
+  const place = (i) => {
+    const hh = hOf(i);
+    for (let tries = 0; tries < 4; tries++) {
+      const c = cap();
+      if (used + hh <= c) { cur.push(i); used += hh; return; }
+      if (BREAKABLE.has(kinds[i])) {
+        // Let the paragraph run on into the right column, then drop waiting floats under it.
+        if (col === 1 && hh - (c - used) <= c) {
+          cur.push(i);
+          col = 2;
+          used = hh - (c - used);
+          flush();
+          return;
+        }
+      } else if (isFloat(i)) {
+        queue.push(i); // wait for the next column; text keeps filling this one
+        return;
       }
-    } else {
-      if (used + h <= cap) { used += h; continue; }
-      if (col === 1 && h <= cap) { col = 2; used = h; continue; }
+      if (atPageTop() && !cur.some((k) => !wides[k])) {
+        // Taller than an empty page: give it the page and move on.
+        cur.push(i);
+        closePage();
+        flush();
+        return;
+      }
+      nextColumn();
     }
-    if (i === start) {
-      // Taller than a whole page: give it its own page and move on.
-      pages.push([start, i + 1]);
-      start = i + 1;
-      H = BODY_H; col = 1; used = 0;
+    cur.push(i); // give up gracefully rather than loop
+    used += hh;
+  };
+
+  for (let i = 0; i < heights.length; i++) {
+    if ((kinds[i] === 'refs' || kinds[i] === 'ack') && kinds[i - 1] !== 'refs') drain();
+    if (wides[i]) {
+      if (atPageTop() && !queue.length) {
+        cur.push(i);
+        H = Math.max(80, H - hOf(i));
+      } else queue.push(i);
       continue;
     }
-    newPage(i);
-    i--; // place this item again on the fresh page
+    if (isFloat(i) && queue.length) { queue.push(i); continue; } // keep figure order
+    place(i);
   }
-  if (start < heights.length || !pages.length) pages.push([start, heights.length]);
+  drain();
+  if (cur.length || !pages.length) pages.push(cur);
   return pages;
 }
 
@@ -118,7 +179,10 @@ function restoreCaret(saved) {
 function Item({ it, total }) {
   if (it.kind === 'abstract') return <div data-item="abstract" className="flow-item"><Abstract /></div>;
   if (it.kind === 'ack') return <div data-item="ack" className="flow-item"><Acknowledgment /></div>;
-  if (it.kind === 'refs') return <div data-item="refs" className="flow-item"><References /></div>;
+  if (it.kind === 'refs') {
+    if (it.ref === undefined) return <div data-item="refs" className="flow-item"><References /></div>;
+    return <div data-item={it.key} className="flow-item"><References from={it.ref} to={it.ref + 1} first={it.first} last={it.last} /></div>;
+  }
   return (
     <div data-item={it.key} className={`flow-item ${it.wide ? 'span-all' : ''}`}>
       <Block block={it.block} index={it.index} total={total} />
@@ -134,13 +198,16 @@ export default function IeeePages() {
   const frontRef = useRef(null);
   const rootRef = useRef(null);
   const caretRef = useRef(null);
-  const slackRef = useRef(0);
+  const slackRef = useRef({}); // extra room per page, only for pages that spilled over
   const [tick, setTick] = useState(0);
   const [frontH, setFrontH] = useState(0);
 
   // Re-measure shortly after edits stop, and whenever images finish loading.
   useEffect(() => {
-    const t = setTimeout(() => setTick((n) => n + 1), 350);
+    const t = setTimeout(() => {
+      slackRef.current = {};
+      setTick((n) => n + 1);
+    }, 350);
     return () => clearTimeout(t);
   }, [paper]);
   useEffect(() => {
@@ -160,20 +227,24 @@ export default function IeeePages() {
     if (heights.some((h) => h === 0 && items.length > 1) && !pages) return;
     const fh = frontRef.current ? Math.ceil(frontRef.current.getBoundingClientRect().height) : 0;
     if (fh !== frontH) setFrontH(fh);
-    const next = paginate(heights, items.map((i) => i.kind), items.map((i) => !!i.wide), BODY_H - fh, slackRef.current);
-    const same = pages && pages.length === next.length && pages.every((p, i) => p[0] === next[i][0] && p[1] === next[i][1]);
+    const slack = slackRef.current;
+    const next = paginate(heights, items.map((i) => i.kind), items.map((i) => !!i.wide), BODY_H - fh, (p) => slack[p] || 0);
+    const same = pages && pages.length === next.length && pages.every((p, i) => p.length === next[i].length && p.every((v, k) => v === next[i][k]));
     if (!same) {
       caretRef.current = saveCaret();
       setPages(next);
       return;
     }
-    // The estimate was close but a page still spills over: leave more room and lay out again.
-    const spill = [...root.querySelectorAll('.page.ieee .body-cols')].some((c) => c.scrollWidth > c.clientWidth + 2);
-    if (spill && slackRef.current < 240) {
-      slackRef.current += 12;
-      setTick((n) => n + 1);
-    }
-  }, [tick, items.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The estimate was close but a page still spills over: leave more room on that page only.
+    let grew = false;
+    [...root.querySelectorAll('.page.ieee .body-cols')].forEach((c, p) => {
+      if (c.scrollWidth > c.clientWidth + 2 && (slack[p] || 0) < 240) {
+        slack[p] = (slack[p] || 0) + 12;
+        grew = true;
+      }
+    });
+    if (grew) setTick((n) => n + 1);
+  }, [tick, items.length, pages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => {
     if (caretRef.current) {
@@ -182,12 +253,15 @@ export default function IeeePages() {
     }
   }, [pages]);
 
-  const ranges = pages || [[0, items.length]];
+  // Item indexes can go stale for one render after a block is added or removed.
+  const valid = pages && pages.flat().length === items.length && pages.flat().every((i) => i < items.length);
+  const layout = valid ? pages : [items.map((_, i) => i)];
+  const measuring = !valid;
   const total = paper.blocks.length;
 
   return (
     <div className="ieee-pages" ref={rootRef}>
-      {ranges.map(([a, b], pi) => (
+      {layout.map((list, pi) => (
         <article className="page ieee" key={pi}>
           {pi === 0 && (
             <div className="front" ref={frontRef}>
@@ -195,8 +269,8 @@ export default function IeeePages() {
               <Authors />
             </div>
           )}
-          <div className={`body-cols ${pages ? '' : 'measuring'}`} style={pages ? { height: `${pi === 0 ? BODY_H - frontH : BODY_H}px` } : undefined}>
-            {items.slice(a, b).map((it) => <Item key={it.key} it={it} total={total} />)}
+          <div className={`body-cols ${measuring ? 'measuring' : ''}`} style={measuring ? undefined : { height: `${pi === 0 ? BODY_H - frontH : BODY_H}px` }}>
+            {list.map((i) => <Item key={items[i].key} it={items[i]} total={total} />)}
           </div>
         </article>
       ))}
