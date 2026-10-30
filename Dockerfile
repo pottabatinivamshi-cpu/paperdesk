@@ -11,7 +11,7 @@ FROM node:20-bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       texlive-latex-base texlive-latex-recommended texlive-latex-extra \
-      texlive-xetex texlive-fonts-recommended fonts-texgyre lmodern fontconfig \
+      texlive-science texlive-xetex texlive-fonts-recommended fonts-texgyre lmodern fontconfig \
  && rm -rf /var/lib/apt/lists/* \
  && fc-cache -f
 
