@@ -263,6 +263,11 @@ export default function IeeePages() {
   const rootRef = useRef(null);
   const caretRef = useRef(null);
   const slackRef = useRef({}); // extra room per page, only for pages that spilled over
+  // Layout passes since the last real change. Two layouts can measure each other into a
+  // ping-pong; this cap stops that from turning into an endless render loop.
+  const passRef = useRef(0);
+  const MAX_PASSES = 30; // stays under React's limit of 50 nested updates
+  const kick = () => { passRef.current = 0; setTick((n) => n + 1); };
   const [tick, setTick] = useState(0);
   const [frontH, setFrontH] = useState(0);
 
@@ -270,22 +275,23 @@ export default function IeeePages() {
   useEffect(() => {
     const t = setTimeout(() => {
       slackRef.current = {};
-      setTick((n) => n + 1);
+      kick();
     }, 350);
     return () => clearTimeout(t);
   }, [paper]);
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    const onLoad = (e) => e.target.tagName === 'IMG' && setTick((n) => n + 1);
+    const onLoad = (e) => e.target.tagName === 'IMG' && kick();
     root.addEventListener('load', onLoad, true);
-    if (document.fonts?.ready) document.fonts.ready.then(() => setTick((n) => n + 1));
+    if (document.fonts?.ready) document.fonts.ready.then(kick);
     return () => root.removeEventListener('load', onLoad, true);
   }, []);
 
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
+    if (passRef.current >= MAX_PASSES) return; // settled enough; wait for the next edit
     const els = new Map([...root.querySelectorAll('[data-item]')].map((e) => [e.dataset.item, e]));
     const heights = items.map((it) => measure(els.get(it.key)));
     if (heights.some((h) => h === 0 && items.length > 1) && !pages) return;
@@ -295,6 +301,7 @@ export default function IeeePages() {
     const next = paginate(heights, items.map((i) => i.kind), items.map((i) => !!i.wide), BODY_H - fh, (p) => slack[p] || 0);
     const same = pages && pages.length === next.length && pages.every((p, i) => p.length === next[i].length && p.every((v, k) => v === next[i][k]));
     if (!same) {
+      passRef.current++;
       caretRef.current = saveCaret();
       setPages(next);
       return;
@@ -315,11 +322,16 @@ export default function IeeePages() {
         spills = kids.some(some) || !last || out(last);
       }
       if (spills && (slack[p] || 0) < 240) {
-        slack[p] = (slack[p] || 0) + 12;
+        slack[p] = (slack[p] || 0) + 16;
         grew = true;
       }
     });
-    if (grew) setTick((n) => n + 1);
+    if (grew) {
+      // Next frame, not right now: a chain of synchronous re-layouts on a long paper can hit
+      // React's nested-update limit (error #185) even though it would settle.
+      passRef.current++;
+      requestAnimationFrame(() => setTick((n) => n + 1));
+    }
   }, [tick, items.length, pages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Every render: text may have changed, so recompute where each continuation starts.
