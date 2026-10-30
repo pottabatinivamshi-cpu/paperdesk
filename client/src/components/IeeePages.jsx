@@ -10,6 +10,9 @@ const BODY_H = (11 - 0.75 - 1) * IN; // 9.25in of text height
 const FUDGE = 6; // keep a little slack so a page never overflows
 
 const BREAKABLE = new Set(['paragraph', 'list', 'abstract', 'ack', 'refs']);
+// Blocks that may also carry on from the bottom of one page to the top of the next.
+const PAGE_SPLIT = new Set(['paragraph', 'list']);
+const MIN_LINES_PX = 30; // don't start a paragraph with less than two lines of room
 
 function itemsOf(paper, view) {
   const items = [{ key: 'abstract', kind: 'abstract' }];
@@ -104,6 +107,17 @@ function paginate(heights, kinds, wides, firstH, slackFor = () => 0) {
           flush();
           return;
         }
+        // Bottom of the right column: show what fits here and carry the rest to the next page.
+        // Item ~i (a negative number) is the continuation; it is clipped to the unseen lines.
+        if (col === 2 && PAGE_SPLIT.has(kinds[i]) && c - used >= MIN_LINES_PX && hh - (c - used) <= BODY_H - FUDGE - 24) {
+          const rest = hh - (c - used);
+          cur.push(i);
+          closePage();
+          cur.push(~i);
+          used = rest;
+          flush();
+          return;
+        }
       } else if (isFloat(i)) {
         queue.push(i); // wait for the next column; text keeps filling this one
         return;
@@ -176,7 +190,57 @@ function restoreCaret(saved) {
   }
 }
 
-function Item({ it, total }) {
+// Lines of text inside a block, as a sorted list of distinct line tops per column.
+function lineTops(el, clip) {
+  const seen = new Map();
+  for (const ed of el.querySelectorAll('.editable')) {
+    const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!node.length) continue;
+      const r = document.createRange();
+      r.selectNodeContents(node);
+      for (const rc of r.getClientRects()) {
+        if (!rc.width) continue;
+        if (clip && (rc.left >= clip.right - 2 || rc.right <= clip.left)) continue;
+        const colKey = clip ? (rc.left < clip.left + clip.width / 2 ? 0 : 1) : 0;
+        const top = Math.round(rc.top);
+        const key = `${colKey}:${Math.round(top / 4)}`;
+        if (!seen.has(key)) seen.set(key, top);
+      }
+    }
+  }
+  return [...seen.values()].sort((a, b) => a - b);
+}
+
+// A continuation shows a block again on the next page, scrolled past the lines the
+// previous page already showed. The number of lines is read from the real layout.
+function clipContinuations(root) {
+  for (const wrap of root.querySelectorAll('.flow-item.cont')) {
+    const inner = wrap.firstElementChild;
+    const src = root.querySelector(`[data-item="${CSS.escape(wrap.dataset.cont)}"]`);
+    if (!inner || !src) continue;
+    inner.style.marginTop = '0px';
+    wrap.style.height = 'auto';
+    const cols = src.closest('.body-cols')?.getBoundingClientRect();
+    const shown = lineTops(src, cols).length;
+    const tops = lineTops(inner, null);
+    const full = inner.getBoundingClientRect();
+    if (shown >= tops.length) { wrap.style.height = '0px'; continue; }
+    const cut = shown <= 0 ? 0 : tops[shown] - full.top;
+    inner.style.marginTop = `${-cut}px`;
+    wrap.style.height = `${Math.max(0, full.height - cut)}px`;
+  }
+}
+
+function Item({ it, total, cont }) {
+  if (cont) {
+    return (
+      <div data-cont={it.key} className="flow-item cont">
+        <div className="cont-inner"><Block block={it.block} index={it.index} total={total} /></div>
+      </div>
+    );
+  }
   if (it.kind === 'abstract') return <div data-item="abstract" className="flow-item"><Abstract /></div>;
   if (it.kind === 'ack') return <div data-item="ack" className="flow-item"><Acknowledgment /></div>;
   if (it.kind === 'refs') {
@@ -236,15 +300,32 @@ export default function IeeePages() {
       return;
     }
     // The estimate was close but a page still spills over: leave more room on that page only.
+    // A page whose last paragraph carries on to the next page overflows on purpose.
     let grew = false;
     [...root.querySelectorAll('.page.ieee .body-cols')].forEach((c, p) => {
-      if (c.scrollWidth > c.clientWidth + 2 && (slack[p] || 0) < 240) {
+      let spills = c.scrollWidth > c.clientWidth + 2;
+      if (spills && pages[p + 1]?.[0] < 0) {
+        // Only the carried-on paragraph may run past the page; anything else pushed out is a spill,
+        // and so is the carried paragraph if none of it made it onto this page.
+        const right = c.getBoundingClientRect().right - 2;
+        const kids = [...c.querySelectorAll(':scope > .flow-item')];
+        const last = kids.pop();
+        const out = (el) => [...el.getClientRects()].every((r) => r.left >= right);
+        const some = (el) => [...el.getClientRects()].some((r) => r.left >= right);
+        spills = kids.some(some) || !last || out(last);
+      }
+      if (spills && (slack[p] || 0) < 240) {
         slack[p] = (slack[p] || 0) + 12;
         grew = true;
       }
     });
     if (grew) setTick((n) => n + 1);
   }, [tick, items.length, pages]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Every render: text may have changed, so recompute where each continuation starts.
+  useLayoutEffect(() => {
+    if (rootRef.current) clipContinuations(rootRef.current);
+  });
 
   useLayoutEffect(() => {
     if (caretRef.current) {
@@ -254,7 +335,8 @@ export default function IeeePages() {
   }, [pages]);
 
   // Item indexes can go stale for one render after a block is added or removed.
-  const valid = pages && pages.flat().length === items.length && pages.flat().every((i) => i < items.length);
+  const flat = pages ? pages.flat() : [];
+  const valid = pages && flat.filter((i) => i >= 0).length === items.length && flat.every((i) => (i < 0 ? ~i : i) < items.length);
   const layout = valid ? pages : [items.map((_, i) => i)];
   const measuring = !valid;
   const total = paper.blocks.length;
@@ -270,7 +352,9 @@ export default function IeeePages() {
             </div>
           )}
           <div className={`body-cols ${measuring ? 'measuring' : ''}`} style={measuring ? undefined : { height: `${pi === 0 ? BODY_H - frontH : BODY_H}px` }}>
-            {list.map((i) => <Item key={items[i].key} it={items[i]} total={total} />)}
+            {list.map((i) => (i < 0
+              ? <Item key={`${items[~i].key}#cont`} it={items[~i]} total={total} cont />
+              : <Item key={items[i].key} it={items[i]} total={total} />))}
           </div>
         </article>
       ))}

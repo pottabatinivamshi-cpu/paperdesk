@@ -177,6 +177,13 @@
 }
 .ieee .body-cols.measuring { flex: none; column-count: 1; width: 3.495in; margin: 0 auto; }
 .ieee .flow-item.span-all { column-span: all; }
+/* Let the browser fill columns line by line, the way the page model assumes. */
+.ieee .body-cols { orphans: 1; widows: 1; }
+/* Hide the overflow column that holds text continued on the next page (keep the left gutter). */
+.ieee .body-cols:not(.measuring) { clip-path: inset(-2000px -10px -2000px -2000px); }
+/* The rest of a paragraph that started at the bottom of the previous page. */
+.ieee .flow-item.cont { overflow: hidden; break-inside: avoid; }
+.ieee .flow-item.cont .block-gutter { display: none; }
 /* Measure both-columns figures at their real width, not squeezed into one column. */
 .ieee .body-cols.measuring .flow-item.span-all { width: 7.16in; margin-left: calc((3.495in - 7.16in) / 2); }
 .ieee .flow-item.span-all .block { margin: 0 0 8pt; }
