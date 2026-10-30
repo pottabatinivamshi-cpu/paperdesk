@@ -1,0 +1,62 @@
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { sanitize, textOnly, placeCaret } from '../lib/html.js';
+
+/**
+ * A contentEditable field bound to a string.
+ * plain = text only (titles, names); otherwise bold/italic/sub/sup are kept.
+ */
+export default function Editable({
+  value,
+  onChange,
+  as: Tag = 'div',
+  plain = false,
+  placeholder = '',
+  className = '',
+  onKeyDown,
+  onFocus,
+  focusRequest,
+  readOnly = false,
+  ...rest
+}) {
+  const ref = useRef(null);
+  const clean = (h) => (plain ? textOnly(h) : sanitize(h));
+  const current = () => (plain ? ref.current.textContent : sanitize(ref.current.innerHTML));
+
+  // Only touch the DOM when the value really differs, so the caret never jumps while typing.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const v = value || '';
+    if (current() !== v) {
+      if (plain) el.textContent = v;
+      else el.innerHTML = v;
+    }
+  });
+
+  useEffect(() => {
+    if (focusRequest && ref.current) placeCaret(ref.current, focusRequest.atEnd !== false);
+  }, [focusRequest]);
+
+  return (
+    <Tag
+      ref={ref}
+      className={`editable ${className}`}
+      contentEditable={!readOnly}
+      suppressContentEditableWarning
+      spellCheck
+      data-placeholder={placeholder}
+      onInput={() => onChange?.(clean(plain ? ref.current.textContent : ref.current.innerHTML))}
+      onPaste={(e) => {
+        e.preventDefault();
+        const text = e.clipboardData.getData('text/plain').replace(/\s*\n\s*/g, ' ');
+        document.execCommand('insertText', false, text);
+      }}
+      onKeyDown={(e) => {
+        if (plain && e.key === 'Enter') e.preventDefault();
+        onKeyDown?.(e, ref.current);
+      }}
+      onFocus={onFocus}
+      {...rest}
+    />
+  );
+}

@@ -1,0 +1,923 @@
+{
+ "title": "Bibliogram: Explainable Hybrid Book Recommendation and Context-Aware Whole-Book Translation",
+ "authors": [
+  {
+   "name": "Vamshi Pottabatini",
+   "email": "pottabatinivamshi@gmail.com",
+   "dept": "Department of Computer Engineering",
+   "org": "D. J. Sanghvi College of Engineering",
+   "city": "Mumbai, India"
+  },
+  {
+   "name": "Malay Agrawal",
+   "email": "malayagrawal52@gmail.com",
+   "dept": "Department of Computer Engineering",
+   "org": "D. J. Sanghvi College of Engineering",
+   "city": "Mumbai, India"
+  },
+  {
+   "name": "Vedika Dubey",
+   "email": "vedikadubeyin2006@gmail.com",
+   "dept": "Department of Computer Engineering",
+   "org": "D. J. Sanghvi College of Engineering",
+   "city": "Mumbai, India"
+  },
+  {
+   "name": "Khushi Kunjadiya",
+   "email": "khushikunjadiya57@gmail.com",
+   "dept": "Department of Computer Engineering",
+   "org": "D. J. Sanghvi College of Engineering",
+   "city": "Mumbai, India"
+  },
+  {
+   "name": "Aniket Kore",
+   "email": "aniket.kore@djsce.ac.in",
+   "dept": "Department of Computer Engineering",
+   "org": "D. J. Sanghvi College of Engineering",
+   "city": "Mumbai, India"
+  }
+ ],
+ "abstract": "Readers of a large digital library face two problems: finding a book that suits their taste, and reading it when it exists only in a language they do not read well. This paper presents Bibliogram, a platform with one module for each problem. The recommendation module merges Goodreads and Book-Crossing data into a model dataset of 2,129 books, 95,580 explicit ratings and 31,383 users. Each book's metadata is encoded with the all-MiniLM-L6-v2 Sentence Transformer into 384-dimensional embeddings for content similarity, a 50-component Truncated Singular Value Decomposition (SVD) model learns latent user-book preferences, and a behaviour score based on activity and rating consistency sets the balance between the two signals for each user. Every recommendation comes with reasons drawn from similar rated books, similar-taste readers and favourite authors or publishers. The translation module translates whole books through the unofficial google-translate-api-x client with no model training. It splits a book into parts, chapters and sections by its own table of contents, keeping the longest sequence of matches that preserves TOC order, and cuts each section into sentence-boundary chunks of about 1,000 characters. Genre is detected by weighted keywords over 12 profiles, a per-genre dictionary corrects domain terms, and each chunk is retried up to three times and cached per language. In the recommender evaluation, 8 of 100 sampled users remained after filtering, and Precision@10, Recall@10, approximate NDCG@10 and Hit Rate were all 0.0000 with a coverage of 0.0305, so the evaluation protocol needs refinement. English to Hindi tests split A Good Girl's Guide to Murder into 53 chapters and 619 chunks, and turned the 276-page Tuzuk-i-Jahangiri, which has no matchable contents list, into about 2.0 MB of Hindi text. On the novel, Bibliogram translated 4.3 times faster than a baseline with plain extraction and fixed 1,000-character chunks, with almost the same back-translation accuracy (chrF 72.87 against 73.11). Proper nouns and conflicting correction rules remain open problems.",
+ "keywords": "Book recommendation, hybrid recommender system, collaborative filtering, Sentence Transformers, SVD, explainable recommendation, machine translation, English-Hindi, document segmentation, document chunking, genre detection, digital library",
+ "blocks": [
+  {
+   "id": "2060579d",
+   "type": "section",
+   "text": "Introduction"
+  },
+  {
+   "id": "00ab5852",
+   "type": "paragraph",
+   "html": "A digital catalogue with thousands of titles is only useful if readers can find the few that suit them. Search and browsing work when someone already has a title or an author in mind. They work much less well when the reader just wants to find something new that is like the books they enjoyed before, without knowing its name. Taste is also messy. One reader sticks to a handful of favourite authors or publishers, another gives almost every book the same rating, and both may still enjoy books on themes they would never have thought to search for. A system that looks only at book content can find similar books but misses what the wider community likes, and one that looks only at ratings struggles with users who have rated very little. We combine the two so that each one covers the gap the other leaves."
+  },
+  {
+   "id": "7c86d401",
+   "type": "paragraph",
+   "html": "Then there is language. About 528 million people in India have Hindi as their mother tongue [1], but most of the books they might want are only available in English, and a human translator can spend months on a single one. Online engines translate a sentence well enough. A whole book is another matter. A PDF brings running headers, page numbers and a contents page along with the text, an engine only accepts so much text per request, and a careless cut can split a sentence or run the end of one chapter into the next. Genre causes trouble too, since the same word can be religious in one book and military in another. When we translated a Mughal court chronicle, the Hindi output kept using <i>raja</i> where the period term is <i>badshah</i>."
+  },
+  {
+   "id": "647a69d7",
+   "type": "paragraph",
+   "html": "We built Bibliogram to handle both inside one digital library. It contributes the following."
+  },
+  {
+   "id": "0e5f6fb5",
+   "type": "paragraph",
+   "html": "<i>Recommendation Model:</i>"
+  },
+  {
+   "id": "6dd85861",
+   "type": "list",
+   "ordered": false,
+   "items": [
+    "Cleaning and merging the Goodreads and Book-Crossing data into one rating set.",
+    "Book embeddings from a Sentence Transformer, plus collaborative filtering with Truncated SVD.",
+    "A hybrid score whose weights are set per user from that user's activity and consistency.",
+    "A reason for each pick from similar books, similar readers and the user's favourite author or publisher."
+   ]
+  },
+  {
+   "id": "435e5d0b",
+   "type": "paragraph",
+   "html": "<i>Translation Model:</i>"
+  },
+  {
+   "id": "36a9da5a",
+   "type": "list",
+   "ordered": false,
+   "items": [
+    "Segmentation by the book's own table of contents, keeping the longest run of matches in TOC order and grouping entries into parts, chapters and sections. Books with no usable contents list stay as plain text.",
+    "Chunks of about 1,000 characters that always end on a sentence and carry their part, chapter and section labels.",
+    "Genre detection from weighted keywords over 12 profiles (no training data), with a dictionary per genre that fixes domain terms after translation.",
+    "Up to three retries per chunk, a cache per language, and export to a formatted PDF that rebuilds the book's structure."
+   ]
+  },
+  {
+   "id": "35c111fe",
+   "type": "paragraph",
+   "html": "We tested translation from English to Hindi on two books. A Good Girl's Guide to Murder has a usable table of contents, while Volume I of the Tuzuk-i-Jahangiri has none we could use."
+  },
+  {
+   "id": "6f239124",
+   "type": "section",
+   "text": "Related Work"
+  },
+  {
+   "id": "a566704a",
+   "type": "subsection",
+   "text": "Book Recommendation"
+  },
+  {
+   "id": "bb191769",
+   "type": "paragraph",
+   "html": "Surveys [2], [3] split recommenders into a few families. Content-based systems look only at the items, so a book's own metadata decides what counts as close to it [4]. That is fine for a reader with a short history, but such a system never learns anything from other readers. Collaborative systems do the reverse. They learn only from the rating log and need a fair amount of it before their guesses are useful. Hybrids of the two go back at least twenty years [5], and Bibliogram is one of them."
+  },
+  {
+   "id": "dadfaf96",
+   "type": "paragraph",
+   "html": "For ratings, the usual tool since the Netflix Prize has been matrix factorisation, which squeezes the user-book matrix into a few hidden dimensions [6]. Pairwise ranking methods later carried the idea over to clicks and other implicit feedback [7]. Our data has explicit ratings, so we stayed with the simpler option: a 50-component Truncated SVD of the rating matrix, from which predicted ratings are rebuilt."
+  },
+  {
+   "id": "ef6d1e79",
+   "type": "paragraph",
+   "html": "On the content side we rely on sentence encoders, the line of work that began with Sentence-BERT [8]. A small pretrained model, all-MiniLM-L6-v2, turns each book's description into a vector, so two books described in different words can still end up near each other. For explanations we follow [9], which argues that people act on a suggestion more readily when the system tells them why it made it. So each Bibliogram recommendation comes with a written reason and its hybrid score."
+  },
+  {
+   "id": "37018ff5",
+   "type": "subsection",
+   "text": "Book Translation"
+  },
+  {
+   "id": "cf9b72f0",
+   "type": "paragraph",
+   "html": "The engine behind Bibliogram goes back to Google's 2016 switch from phrase-based to neural translation, which cut errors by about 60 percent in side-by-side human ratings [10]. A year later the same team used one model for many language pairs by adding a target-language token to the input [11]. Around then, Koehn and Knowles listed what still went wrong: long sentences, rare words, and text from a domain the model had not seen [12]. That third problem is why we bother correcting domain terms at all."
+  },
+  {
+   "id": "585ecac5",
+   "type": "paragraph",
+   "html": "Later work looked at whole documents instead of single sentences. Läubli et al. found that raters who saw full documents judged machine output more harshly than raters shown isolated sentences [13]. Voita et al. built test sets for pronouns, ellipsis and repeated terms across sentences, and sentence-by-sentence systems got them wrong [14]. Thai et al. ran the comparison on novels. Professional literary translators picked the human version 84 percent of the time, even where automatic scores suggested otherwise [15]. A full book is exactly the case these studies worry about."
+  },
+  {
+   "id": "085045ec",
+   "type": "paragraph",
+   "html": "There are open alternatives. Marian is a fast C++ toolkit for training translation models [16], OPUS-MT ships more than a thousand trained models behind a web service [17], and IndicTrans2 covers all 22 scheduled Indian languages [18]. All three expect you to run, and often retrain, the model yourself. Two studies are closer to our genre problem. Dinu et al. trained a model to respect a given term list, which needs access to training [19]. Shiroya et al. classified book genres from abstracts with classical classifiers, and accuracy stayed low on both of their datasets [20]. Bibliogram instead calls the hosted engine through google-translate-api-x [21] and deals with genre outside the model."
+  },
+  {
+   "id": "4832a055",
+   "type": "paragraph",
+   "html": "Most of this work operates on sentences or paragraphs, and much of it needs access to the model or to its training data. The genre study stops at a label that nothing downstream uses. Bibliogram works on whole books through a hosted engine and uses the detected genre to decide which terms to correct. Table I summarizes these differences."
+  },
+  {
+   "id": "fe22dec8",
+   "type": "table",
+   "caption": "Comparison of Related Translation Works and Bibliogram",
+   "rows": [
+    [
+     "Work",
+     "Unit Translated",
+     "Needs Model Access/ Training",
+     "Genre or Domain Handling",
+     "Whole-Book Pipeline"
+    ],
+    [
+     "Google Neural Translation [10], [11]",
+     "Sentence",
+     "No (hosted service)",
+     "None",
+     "No"
+    ],
+    [
+     "Literary Paragraph Study [15]",
+     "Paragraph",
+     "Fine-tuned post-editor",
+     "None",
+     "No"
+    ],
+    [
+     "Open Translation Toolkits &amp; Models [16], [17], [18]",
+     "Sentence",
+     "Yes",
+     "Not described",
+     "No"
+    ],
+    [
+     "Terminology-Trained Translation [19]",
+     "Sentence",
+     "Training",
+     "User-given terms",
+     "No"
+    ],
+    [
+     "Book Genre Classification [20]",
+     "None (abstracts only)",
+     "Training on labeled books",
+     "Predicts genre labels, no downstream use",
+     "No"
+    ],
+    [
+     "<b>Bibliogram (Ours)</b>",
+     "Chunk (≤1,000 chars)",
+     "No",
+     "Keyword genre detection + dictionary",
+     "Yes"
+    ]
+   ],
+   "header": true,
+   "wide": false
+  },
+  {
+   "id": "51f41360",
+   "type": "section",
+   "text": "Research Gaps"
+  },
+  {
+   "id": "75e1da14",
+   "type": "subsection",
+   "text": "Recommendation Model"
+  },
+  {
+   "id": "c333d58e",
+   "type": "paragraph",
+   "html": "Existing book recommendation approaches can provide useful rankings, but three practical gaps remain. First, content and collaborative signals are often combined with fixed weights, even though users differ substantially in the amount and consistency of the feedback they have given. Second, collaborative filtering is hard to interpret because latent factors do not say why a particular book was selected. Third, a recommendation may be semantically relevant and still fail to reflect a user's recurring author or publisher preferences."
+  },
+  {
+   "id": "a86eccfb",
+   "type": "paragraph",
+   "html": "Bibliogram responds in three ways. The hybrid weights depend on a behaviour score. Semantic similarity links each recommendation to specific previously rated books. Similar-taste readers and the user's favourite author and publisher give further reasons. The work is an adaptive and explainable hybrid recommendation prototype. It makes no claim of state-of-the-art accuracy."
+  },
+  {
+   "id": "9f30ac65",
+   "type": "subsection",
+   "text": "Translation Model"
+  },
+  {
+   "id": "de7253f0",
+   "type": "paragraph",
+   "html": "Existing machine translation systems translate sentences and paragraphs well, but three practical gaps remain when the input is a whole book. First, they take whatever text they are given, so running headers, page numbers, front matter and the contents page are translated as prose, and the book's chapter structure is lost before translation starts. Second, domain terms can only be controlled by training or decoder access, which a hosted engine does not give, and genre classifiers stop at a label that nothing downstream uses. Third, a book needs hundreds of engine calls, and a run that fails partway through has to start over, with no reuse of finished work when the same book is needed in another language."
+  },
+  {
+   "id": "ca20fcc2",
+   "type": "paragraph",
+   "html": "Bibliogram responds to each. Cleaning and TOC-based segmentation happen before anything is translated, and every chunk keeps its part, chapter and section labels. Once the hosted engine returns its text, a dictionary chosen by the detected genre fixes the domain terms. Chunks are retried and cached per language, so a rerun skips finished work and a new language needs only a new language code. The result is a genre-aware pipeline that translates whole books on top of a hosted engine. We do not claim that it translates any better than the engine itself does."
+  },
+  {
+   "id": "dd7710a4",
+   "type": "section",
+   "text": "Methodology"
+  },
+  {
+   "id": "9b363b7b",
+   "type": "subsection",
+   "text": "Recommendation Model"
+  },
+  {
+   "id": "40911a1d",
+   "type": "paragraph",
+   "html": "We split the recommender into eleven notebooks (Fig. 1, Table II). From the model dataset the work forks into the embedding and rating stages and the user behaviour stage, which join again at the adaptive hybrid."
+  },
+  {
+   "id": "684c8e9c",
+   "type": "figure",
+   "src": "/uploads/seed-fig1.png",
+   "caption": "The eleven recommender notebooks and how they connect.",
+   "width": 80,
+   "wide": false
+  },
+  {
+   "id": "1a35a73c",
+   "type": "table",
+   "caption": "Stages of the Recommendation Pipeline",
+   "rows": [
+    [
+     "Stage",
+     "Purpose",
+     "Implemented method/output"
+    ],
+    [
+     "1. Data Exploration",
+     "Load source datasets and inspect dimensions and columns",
+     "Goodreads, Book-Crossing books, users, ratings"
+    ],
+    [
+     "2. EDA",
+     "Inspect missing values, duplicates, ratings and activity",
+     "Missing-value and duplicate checks, rating histogram, top books/users"
+    ],
+    [
+     "3. Preprocessing",
+     "Standardize identifiers and combine book metadata",
+     "ISBN cleaning, deduplication, outer merge, cleaned CSV files"
+    ],
+    [
+     "4. Model Dataset",
+     "Select explicit ratings and sufficiently rated books",
+     "Books with ≥20 ratings; 2,129 books, 95,580 ratings, 31,383 users"
+    ],
+    [
+     "5. Sentence Embeddings",
+     "Convert book metadata into semantic vectors",
+     "all-MiniLM-L6-v2; 384-dimensional embeddings"
+    ],
+    [
+     "6. Content Similarity",
+     "Measure semantic similarity among books",
+     "Cosine similarity matrix, 2,129 × 2,129"
+    ],
+    [
+     "7. Collaborative Filtering",
+     "Learn latent user-book preference factors",
+     "TruncatedSVD, 50 components"
+    ],
+    [
+     "8. User Behaviour",
+     "Build activity and preference profiles",
+     "Activity, consistency, behaviour, favourite author/publisher"
+    ],
+    [
+     "9. Adaptive Hybrid",
+     "Combine content and collaborative signals per user",
+     "Adaptive weighted ranking + explanations"
+    ],
+    [
+     "10. Evaluation",
+     "Measure ranking and catalogue-level metrics",
+     "Precision@10, Recall@10, coverage, hit rate, approximate NDCG/diversity"
+    ],
+    [
+     "11. Interactive Recommender",
+     "Expose the trained pipeline for user lookup",
+     "User ID → profile → top recommendations → reasons"
+    ]
+   ],
+   "header": true,
+   "wide": false
+  },
+  {
+   "id": "2c43dcc2",
+   "type": "subsubsection",
+   "text": "Data Exploration and Preprocessing"
+  },
+  {
+   "id": "51daf43f",
+   "type": "paragraph",
+   "html": "We started from four files: the Goodreads books, and the Book-Crossing books, users and ratings. A first pass checked their shapes, empty cells and duplicate rows. ISBNs came with stray spaces and mixed case, so we trimmed and upper-cased them before dropping duplicates. The two book sources were then joined on ISBN, and their columns were renamed to one scheme (title, author, publisher, isbn). In Book-Crossing a rating of 0 only says that the user saw the book, so we dropped those rows and kept ratings above 0. Books with fewer than 20 ratings were removed as well, together with any ratings and users that only touched those books. That leaves 2,129 books, 95,580 ratings and 31,383 users."
+  },
+  {
+   "id": "4cffe397",
+   "type": "subsubsection",
+   "text": "Sentence Embedding Representation"
+  },
+  {
+   "id": "525cfffe",
+   "type": "paragraph",
+   "html": "For each of the 2,129 books we build a single line of text from the title, author, publisher, language, average rating, number of ratings and page count. Missing text becomes an empty string and a missing number becomes 0. The all-MiniLM-L6-v2 encoder then turns that line into 384 numbers:"
+  },
+  {
+   "id": "b118ab75",
+   "type": "equation",
+   "latex": "E_i = \\mathrm{SentenceTransformer}(\\mathrm{content}_i)"
+  },
+  {
+   "id": "04b50d9a",
+   "type": "paragraph",
+   "html": "where <i>E<sub>i</sub></i> is the embedding of book <i>i</i>. Stacked together they form a 2,129 × 384 matrix. The encoder reads the line in one go, so the author and the publisher both shape the same vector."
+  },
+  {
+   "id": "92ff7602",
+   "type": "subsubsection",
+   "text": "Content-Based Similarity"
+  },
+  {
+   "id": "6a70f88a",
+   "type": "paragraph",
+   "html": "We compute the cosine similarity of every pair of book vectors and keep the whole 2,129 × 2,129 table. A candidate book then collects points from every book the user has already rated, and it gets more points the closer the two books are to each other. The total is scaled to 0–1:"
+  },
+  {
+   "id": "1456aadd",
+   "type": "equation",
+   "latex": "\\mathrm{ContentScore}(i) = \\mathrm{Normalize}\\Big( \\sum_{j \\in H_u} \\mathrm{Sim}(E_i, E_j) \\Big)"
+  },
+  {
+   "id": "3ee80c68",
+   "type": "paragraph",
+   "html": "where <i>H<sub>u</sub></i> is the set of books rated by user <i>u</i> and Sim is cosine similarity."
+  },
+  {
+   "id": "6e8b8ec8",
+   "type": "subsubsection",
+   "text": "Collaborative Filtering with SVD"
+  },
+  {
+   "id": "f4954392",
+   "type": "paragraph",
+   "html": "The rating side uses a large table with one row per user, one column per ISBN, and the user's rating in each cell. If a user rated the same book more than once, only one of those ratings is kept, and all empty cells are set to 0. Truncated SVD compresses the table into 50 hidden factors per user and 50 per book:"
+  },
+  {
+   "id": "8fb836d2",
+   "type": "equation",
+   "latex": "\\hat{R} = U_k \\Sigma_k V_k^{T}, \\quad k = 50"
+  },
+  {
+   "id": "6c037e81",
+   "type": "paragraph",
+   "html": "Multiplying the two factor tables back together gives a guessed rating for every user and book pair. With our data that is a 31,383 × 50 user table, a 2,129 × 50 book table and a 31,383 × 2,129 table of filled-in ratings. Together the 50 factors keep 17.1% of the variance in the original ratings."
+  },
+  {
+   "id": "37a328bc",
+   "type": "subsubsection",
+   "text": "User Behaviour Modelling"
+  },
+  {
+   "id": "050b0120",
+   "type": "paragraph",
+   "html": "For each user we count the rated books and take the mean and standard deviation of the ratings. Whichever author and publisher show up most often in the history are saved as the user's favourites. This gives two scores between 0 and 1, one for how active the user is and one for how steady their ratings are:"
+  },
+  {
+   "id": "1d722f1f",
+   "type": "equation",
+   "latex": "\\mathrm{ActivityScore}_u = \\frac{\\mathrm{BooksRead}_u}{\\max(\\mathrm{BooksRead})}"
+  },
+  {
+   "id": "7dff456c",
+   "type": "equation",
+   "latex": "\\mathrm{ConsistencyScore}_u = \\frac{1}{1 + \\mathrm{RatingSTD}_u}"
+  },
+  {
+   "id": "6e45c057",
+   "type": "equation",
+   "latex": "\\mathrm{BehaviourScore}_u &= 0.5\\,\\mathrm{ActivityScore}_u \\\\ &\\quad + 0.5\\,\\mathrm{ConsistencyScore}_u"
+  },
+  {
+   "id": "11d297c4",
+   "type": "paragraph",
+   "html": "The resulting profile table has 31,383 rows holding activity, consistency, behaviour score, favourite author and favourite publisher. The hybrid uses the behaviour score to set its weights."
+  },
+  {
+   "id": "14b42809",
+   "type": "subsubsection",
+   "text": "Adaptive Hybrid Recommendation"
+  },
+  {
+   "id": "2c80db9e",
+   "type": "paragraph",
+   "html": "Before the two are mixed, each user's content and collaborative scores are first scaled to 0–1 on their own, so that neither one wins just because its raw values are larger. The behaviour score then fixes the collaborative weight, and content gets the rest:"
+  },
+  {
+   "id": "c7fb1bb0",
+   "type": "equation",
+   "latex": "w_{CF}(u) = 0.30 + 0.40\\,\\mathrm{BehaviourScore}_u"
+  },
+  {
+   "id": "af4c9b89",
+   "type": "equation",
+   "latex": "w_{CB}(u) = 1 - w_{CF}(u)"
+  },
+  {
+   "id": "64f8845a",
+   "type": "equation",
+   "latex": "\\mathrm{HybridScore}(u,i) &= w_{CF}(u)\\cdot CF(u,i) \\\\ &\\quad + w_{CB}(u)\\cdot CB(u,i)"
+  },
+  {
+   "id": "6436d728",
+   "type": "paragraph",
+   "html": "Collaborative filtering therefore gets somewhere between 30% and 70% of the weight, and content gets the rest. A user who rates a lot, and rates consistently, leans on collaborative evidence. A user with a thin or erratic rating history leans more on content similarity instead. Books that the user has already rated are removed from the candidate list, the rest are sorted by HybridScore, and the top <i>N</i> are returned."
+  },
+  {
+   "id": "c8b8e6d5",
+   "type": "subsubsection",
+   "text": "Explainability Layer"
+  },
+  {
+   "id": "4e2c717d",
+   "type": "paragraph",
+   "html": "To find readers with similar taste we compare users' 50-factor SVD vectors and keep the 20 closest. For every recommended book the system then tries to produce up to three different kinds of written reason: (1) the book is close in theme to one the user rated highly, (2) readers with similar taste also rated it, and (3) it is by the user's favourite author or publisher. If none of the three applies to a book, the output says that the recommendation is backed by the overall taste-matching score between the user and the other readers."
+  },
+  {
+   "id": "81530892",
+   "type": "subsubsection",
+   "text": "Interactive Recommendation"
+  },
+  {
+   "id": "f3049e6d",
+   "type": "paragraph",
+   "html": "The interface asks for a User ID. It then looks up that user's profile and reading history, runs the adaptive hybrid ranking, and prints the top recommendations with the author, publisher, both component scores, the hybrid score and the reasons in plain language. This is the stage that turns the notebooks into a recommender we can demonstrate."
+  },
+  {
+   "id": "9257c8ba",
+   "type": "subsection",
+   "text": "Translation Model"
+  },
+  {
+   "id": "241b5ed8",
+   "type": "paragraph",
+   "html": "Translation runs as eight stages, always in the same order, as shown in Fig. 2 and Table III. None of the stages needs a trained model or any labelled data."
+  },
+  {
+   "id": "4c0fd2e4",
+   "type": "figure",
+   "src": "/uploads/seed-fig2.png",
+   "caption": "The eight translation stages, run in order.",
+   "width": 30,
+   "wide": false
+  },
+  {
+   "id": "11891589",
+   "type": "table",
+   "caption": "Stages of the Translation Pipeline",
+   "rows": [
+    [
+     "Stage",
+     "Purpose",
+     "Implemented method/output"
+    ],
+    [
+     "1. PDF Extraction",
+     "Read the text and metadata",
+     "Per-page text, title, author, duplicate check"
+    ],
+    [
+     "2. Cleaning",
+     "Remove layout noise",
+     "Header, URL and page-number removal, line joining"
+    ],
+    [
+     "3. Genre Detection",
+     "Identify the book's domain",
+     "Weighted keyword scoring over 12 profiles"
+    ],
+    [
+     "4. TOC Segmentation",
+     "Recover the book's structure",
+     "Order-preserving TOC matching into parts, chapters and sections"
+    ],
+    [
+     "5. Chunking",
+     "Fit the text to the engine's input limit",
+     "Sentence-boundary chunks of about 1,000 characters"
+    ],
+    [
+     "6. Translation",
+     "Translate and correct each chunk",
+     "google-translate-api-x, validation, retries, genre dictionary"
+    ],
+    [
+     "7. Caching",
+     "Avoid repeated API calls",
+     "Per-chunk, per-language storage in MongoDB"
+    ],
+    [
+     "8. PDF Export",
+     "Rebuild the translated book",
+     "Contents page, chapter openings, mixed-script fonts"
+    ]
+   ],
+   "header": true,
+   "wide": false
+  },
+  {
+   "id": "4e634b0e",
+   "type": "subsubsection",
+   "text": "PDF Extraction and Cleaning"
+  },
+  {
+   "id": "e5cbdf96",
+   "type": "paragraph",
+   "html": "We parse the PDF once and collect the text of each page along with the title and author. If a book with that title and author is already in the database, we skip it. A running header is removed only when it sits on a line by itself, so the same title or name inside a sentence survives. URLs, e-mail addresses and page numbers on their own lines are stripped. Curly quotes are made uniform, and hard-wrapped lines are joined while headings keep their own line. Anything outside the Latin, Devanagari, Arabic, Bengali, Tamil and Telugu ranges is dropped."
+  },
+  {
+   "id": "1bec6da0",
+   "type": "subsubsection",
+   "text": "Genre Detection"
+  },
+  {
+   "id": "8f2a9943",
+   "type": "paragraph",
+   "html": "Each of the 12 genre profiles <i>g</i> has a keyword list <i>K<sub>g</sub></i>, and every keyword <i>k</i> carries a weight <i>w<sub>k</sub></i> ∈ {1, 2, 3}. The higher the weight, the more specific that keyword is to the genre it belongs to. A genre's score on the cleaned text <i>T</i> is"
+  },
+  {
+   "id": "1e492697",
+   "type": "equation",
+   "latex": "S_g = \\sum_{k \\in K_g} w_k \\cdot c_k(T)"
+  },
+  {
+   "id": "f8bdb9c2",
+   "type": "paragraph",
+   "html": "where <i>c<sub>k</sub>(T)</i> is the number of whole-word matches of <i>k</i> in <i>T</i>. With <i>g</i><sub>1</sub> and <i>g</i><sub>2</sub> as the two highest-scoring profiles, the set of detected genres is"
+  },
+  {
+   "id": "0f752b07",
+   "type": "equation",
+   "latex": "G = \\begin{cases} \\{g_1\\} \\cup \\{\\, g_2 : S_{g_2} > 0.6\\, S_{g_1} \\}, & \\text{if } S_{g_1} \\ge 5 \\\\ \\emptyset, & \\text{otherwise} \\end{cases}"
+  },
+  {
+   "id": "1c80b1b0",
+   "type": "paragraph",
+   "html": "A book with <i>G</i> = ∅ is translated without correction."
+  },
+  {
+   "id": "3106ea47",
+   "type": "subsubsection",
+   "text": "TOC-Based Segmentation"
+  },
+  {
+   "id": "91f0f1eb",
+   "type": "paragraph",
+   "html": "Segmentation uses only the book's own table of contents, with no regex-based chapter detection. The parser reads the TOC, skips labels that are not content such as the title page, copyright and contents, and locates each remaining entry in the body by matching the title against the start of a line. A title can match in more than one place, so the final set of positions is the longest sequence of matches that keeps the TOC order. So one false match cannot push the chapters after it out of place."
+  },
+  {
+   "id": "13e9679d",
+   "type": "paragraph",
+   "html": "Prefaces, introductions and other front matter listed in the TOC are kept as sections of their own. Entries are grouped into parts, chapters and sub-sections according to their nesting. A quality check rejects the result if it finds too few chapters or too many unresolved entries, and the book is then kept as unstructured text. Nothing is split by guesswork."
+  },
+  {
+   "id": "e9d148d2",
+   "type": "subsubsection",
+   "text": "Sentence Chunking"
+  },
+  {
+   "id": "25c945cf",
+   "type": "paragraph",
+   "html": "We split each section into sentences and then pack them greedily into chunks. A sentence <i>s</i> goes into the current chunk <i>c</i> only if"
+  },
+  {
+   "id": "fa00d33e",
+   "type": "equation",
+   "latex": "|c| + |s| + 1 \\le L, \\quad L = 1000"
+  },
+  {
+   "id": "176a7cb7",
+   "type": "paragraph",
+   "html": "If it does not fit, <i>c</i> is closed and <i>s</i> starts a new chunk. No chunk stops halfway through a sentence or crosses a section boundary, and each keeps its part, chapter and section labels."
+  },
+  {
+   "id": "44201821",
+   "type": "subsubsection",
+   "text": "Translation, Validation and Correction"
+  },
+  {
+   "id": "5f338fba",
+   "type": "paragraph",
+   "html": "Chunks go to google-translate-api-x one at a time. The output <i>y</i> for a source chunk <i>x</i> is kept only if"
+  },
+  {
+   "id": "8803602e",
+   "type": "equation",
+   "latex": "y \\neq \\emptyset \\quad \\text{and} \\quad |y| \\ge 0.2\\,|x|"
+  },
+  {
+   "id": "7db84ac2",
+   "type": "paragraph",
+   "html": "That catches empty and truncated replies. A failed or rejected call is retried, with a longer wait each time, for at most three attempts. Accepted output then goes through the replacement dictionaries for the detected genres and the target language, which swap general words for domain terms. In a Mughal-court text, for instance, राजा becomes बादशाह. This happens after the engine has answered, so we never need access to the model."
+  },
+  {
+   "id": "133f4d67",
+   "type": "subsubsection",
+   "text": "Caching and PDF Export"
+  },
+  {
+   "id": "e5bbfff1",
+   "type": "paragraph",
+   "html": "Every translated chunk is saved in MongoDB under its language code. A later run only sends the chunks that have no translation in that language yet, so each book is translated once per language. From the cache we can assemble the full translation of a book or export it as a formatted PDF. The export puts the book's structure back (contents page, part and chapter openings, section headings) and switches fonts within a line so that Indic and Latin text both render."
+  },
+  {
+   "id": "c852bec7",
+   "type": "section",
+   "text": "Results"
+  },
+  {
+   "id": "464a78a2",
+   "type": "subsection",
+   "text": "Recommendation Model"
+  },
+  {
+   "id": "62d7198c",
+   "type": "paragraph",
+   "html": "The notebooks produced the intermediate model files and a working interactive recommender. Table IV lists the sizes of the trained model components they reported."
+  },
+  {
+   "id": "025eb636",
+   "type": "table",
+   "caption": "Implemented Model Characteristics",
+   "rows": [
+    [
+     "Component",
+     "Result"
+    ],
+    [
+     "Content similarity matrix",
+     "2,129 × 2,129"
+    ],
+    [
+     "SVD components",
+     "50"
+    ],
+    [
+     "SVD user features",
+     "31,383 × 50"
+    ],
+    [
+     "SVD book features",
+     "2,129 × 50"
+    ],
+    [
+     "Predicted rating matrix",
+     "31,383 × 2,129"
+    ],
+    [
+     "Explained variance (50 SVD components)",
+     "17.1%"
+    ]
+   ],
+   "header": true,
+   "wide": false
+  },
+  {
+   "id": "9cc212d2",
+   "type": "paragraph",
+   "html": "Fig. 3 and Fig. 4 come from one interactive run, for User 153662. This user has rated 139 books, with an average rating of 9.30 and a behaviour score of 0.30. The favourite author is Nora Roberts and the favourite publisher is Jove Books. For this profile the blend puts 58% of the weight on content-based filtering and 42% on collaborative filtering, and the list is sorted by the resulting hybrid score."
+  },
+  {
+   "id": "b730cea7",
+   "type": "figure",
+   "src": "/uploads/seed-fig3.png",
+   "caption": "User profile and adaptive blend for User 153662.",
+   "width": 90,
+   "wide": false
+  },
+  {
+   "id": "bb1fb65f",
+   "type": "figure",
+   "src": "/uploads/seed-fig4.png",
+   "caption": "Top ten recommendations for User 153662.",
+   "width": 100,
+   "wide": false
+  },
+  {
+   "id": "5d9fc7ce",
+   "type": "paragraph",
+   "html": "Content scores run from 0.8335 to 1.0000 and collaborative scores from 0.3430 to 0.5228. All of the top five have content scores above 0.95, and Three Fates, at 1.0000, comes first. Born in Shame has the best collaborative score (0.5228), yet its content score of 0.8901 drops it to sixth. The Villa goes the other way. Its content score of 0.9634 is below those of Birthright and True Betrayals, but its collaborative score of 0.4484 is higher, and that lifts it to second. Both parts of the score therefore matter for the final order. Next to the scores, the output also lists each book's author, publisher and year of publication. This is a single run for a single user, so it shows what the output looks like and is not an evaluation of the system."
+  },
+  {
+   "id": "5d18c08e",
+   "type": "paragraph",
+   "html": "For the offline evaluation we sampled 100 users at random, and only 8 were left after removing users with fewer than five ratings. Precision@10, Recall@10, approximate NDCG@10 and Hit Rate all came out at 0.0000, with a coverage of 0.0305. Nothing can be claimed about effectiveness from this, and the evaluation protocol has to be fixed first. What the prototype does show is an adaptive, explainable recommendation pipeline that runs end to end."
+  },
+  {
+   "id": "69cf6b24",
+   "type": "subsection",
+   "text": "Translation Model"
+  },
+  {
+   "id": "062ba455",
+   "type": "paragraph",
+   "html": "The pipeline was tested from English to Hindi on two books of different genres: Volume I of the Tuzuk-i-Jahangiri, a Mughal memoir, and A Good Girl's Guide to Murder, a 324-page mystery novel. On the novel, Bibliogram was compared with a baseline that uses plain pdf-parse extraction, fixed 1,000-character chunks and the google-translate-api library. Both systems translated the same 619 chunks. Accuracy was measured by translating 40 chunks back to English and scoring them against the original with chrF and BLEU. Table V gives the results."
+  },
+  {
+   "id": "c1bb4df1",
+   "type": "table",
+   "caption": "Baseline and Bibliogram on the Novel",
+   "rows": [
+    [
+     "Metric",
+     "Baseline",
+     "Bibliogram"
+    ],
+    [
+     "Structure detected",
+     "None",
+     "3 parts, 53 chapters, 34 sections"
+    ],
+    [
+     "Total chunks",
+     "578",
+     "619"
+    ],
+    [
+     "PDF processing time",
+     "1.94 s",
+     "8.98 s"
+    ],
+    [
+     "Translation time (619 chunks)",
+     "76 min 42 s",
+     "17 min 46 s"
+    ],
+    [
+     "Average time per chunk",
+     "7.44 s",
+     "1.72 s"
+    ],
+    [
+     "Translated text size",
+     "569,552 chars (1,396.4 KB)",
+     "571,304 chars (1,396.7 KB)"
+    ],
+    [
+     "Accuracy (back-translation chrF / BLEU)",
+     "73.11 / 57.59",
+     "72.87 / 57.32"
+    ]
+   ],
+   "header": true,
+   "wide": false
+  },
+  {
+   "id": "2dfa03da",
+   "type": "paragraph",
+   "html": "Accuracy was practically the same, and Bibliogram finished 4.3 times faster. Its PDF processing took 7 s longer, the time needed to recover the book's structure. The baseline found none."
+  },
+  {
+   "id": "d47f3e3c",
+   "type": "paragraph",
+   "html": "Both genres were detected correctly, with no training data. Most of the memoir's score came from subah (106 × 3), akbar (105 × 3) and jagir (91 × 3). The novel scored 564 for mystery_thriller, and no other genre got within 0.6 of that. For the novel, all 53 chapters were matched from the contents page (Fig. 5), and each chunk carries its chapter number and title (Fig. 6), so the Hindi text can be rebuilt chapter by chapter. The memoir has no matchable contents list, so it stayed one unstructured section rather than being split by guesswork. In both books every chunk ends on a sentence boundary."
+  },
+  {
+   "id": "d576302b",
+   "type": "figure",
+   "src": "/uploads/seed-fig5.png",
+   "caption": "Terminal log for the novel: front matter, genre detection, TOC structure and chunking.",
+   "width": 100,
+   "wide": false
+  },
+  {
+   "id": "4c631b2d",
+   "type": "figure",
+   "src": "/uploads/seed-fig6.png",
+   "caption": "API response showing a stored chunk with its labels and Hindi translation.",
+   "width": 100,
+   "wide": false
+  },
+  {
+   "id": "2fa43ed2",
+   "type": "paragraph",
+   "html": "The correction stage did its job. In the memoir, बादशाह now appears 360 times and फ़ौज 235 times, and राजा and सेना are gone. Plain substring replacement also broke things. राजाओं turned into बादशाहओं 33 times, सेनापति became फ़ौजपति, and 63 phrases such as बादशाह मान सिंह gave the Mughal title to Hindu rulers. The novel's dictionary, which maps crime terms such as हत्या → क़त्ल, has the same weakness."
+  }
+ ],
+ "acknowledgment": "",
+ "references": [
+  {
+   "id": "2eeecc98",
+   "text": "Office of the Registrar General &amp; Census Commissioner, India, \"Census of India 2011: Population by mother tongue, Table C-16,\" Ministry of Home Affairs, Government of India, 2011."
+  },
+  {
+   "id": "5cae98f7",
+   "text": "G. Adomavicius and A. Tuzhilin, \"Toward the next generation of recommender systems: A survey of the state-of-the-art and possible extensions,\" <i>IEEE Trans. Knowl. Data Eng.</i>, vol. 17, no. 6, pp. 734–749, 2005."
+  },
+  {
+   "id": "542a6497",
+   "text": "F. Ricci, L. Rokach, and B. Shapira, Eds., <i>Recommender Systems Handbook</i>, 3rd ed. Springer, 2022."
+  },
+  {
+   "id": "cd47dfb3",
+   "text": "P. Lops, M. de Gemmis, G. Semeraro, M. Musto, F. Narducci, and M. Bux, \"Content-based recommender systems: State of the art and trends,\" in <i>Recommender Systems Handbook</i>, Springer, 2011."
+  },
+  {
+   "id": "eb90e488",
+   "text": "R. Burke, \"Hybrid recommender systems: Survey and experiments,\" <i>User Model. User-Adapt. Interact.</i>, vol. 12, no. 4, pp. 331–370, 2002."
+  },
+  {
+   "id": "e20627ff",
+   "text": "Y. Koren, R. Bell, and C. Volinsky, \"Matrix factorization techniques for recommender systems,\" <i>Computer</i>, vol. 42, no. 8, pp. 30–37, 2009."
+  },
+  {
+   "id": "e76a0204",
+   "text": "S. Rendle, C. Freudenthaler, Z. Gantner, and L. Schmidt-Thieme, \"BPR: Bayesian personalized ranking from implicit feedback,\" in <i>Proc. UAI</i>, 2009, pp. 452–461."
+  },
+  {
+   "id": "e41dfd39",
+   "text": "N. Reimers and I. Gurevych, \"Sentence-BERT: Sentence embeddings using Siamese BERT-networks,\" in <i>Proc. EMNLP-IJCNLP</i>, 2019, pp. 3982–3992, doi: 10.18653/v1/D19-1410."
+  },
+  {
+   "id": "82c5a883",
+   "text": "Y. Zhang and X. Chen, \"Explainable recommendation: A survey and new perspectives,\" arXiv:1804.11192, 2018."
+  },
+  {
+   "id": "be78c9ab",
+   "text": "Y. Wu <i>et al.</i>, \"Google's neural machine translation system: Bridging the gap between human and machine translation,\" arXiv:1609.08144, 2016."
+  },
+  {
+   "id": "8706918c",
+   "text": "M. Johnson <i>et al.</i>, \"Google's multilingual neural machine translation system: Enabling zero-shot translation,\" <i>Trans. Assoc. Comput. Linguistics</i>, vol. 5, pp. 339–351, 2017."
+  },
+  {
+   "id": "0dbcf237",
+   "text": "P. Koehn and R. Knowles, \"Six challenges for neural machine translation,\" in <i>Proc. 1st Workshop Neural Mach. Transl.</i>, Vancouver, Canada, 2017, pp. 28–39."
+  },
+  {
+   "id": "4a0e5e90",
+   "text": "S. Läubli, R. Sennrich, and M. Volk, \"Has machine translation achieved human parity? A case for document-level evaluation,\" in <i>Proc. EMNLP</i>, 2018, pp. 4791–4796."
+  },
+  {
+   "id": "e02d67cf",
+   "text": "E. Voita, R. Sennrich, and I. Titov, \"When a good translation is wrong in context: Context-aware machine translation improves on deixis, ellipsis, and lexical cohesion,\" in <i>Proc. 57th Annu. Meeting ACL</i>, 2019, pp. 1198–1212."
+  },
+  {
+   "id": "b431ef1c",
+   "text": "K. Thai <i>et al.</i>, \"Exploring document-level literary machine translation with parallel paragraphs from world literature,\" in <i>Proc. EMNLP</i>, Abu Dhabi, UAE, 2022, doi: 10.18653/v1/2022.emnlp-main.672."
+  },
+  {
+   "id": "0a46bc57",
+   "text": "M. Junczys-Dowmunt <i>et al.</i>, \"Marian: Fast neural machine translation in C++,\" in <i>Proc. ACL 2018, System Demonstrations</i>, 2018, pp. 116–121."
+  },
+  {
+   "id": "637e99b6",
+   "text": "J. Tiedemann and S. Thottingal, \"OPUS-MT: Building open translation services for the world,\" in <i>Proc. 22nd Annu. Conf. EAMT</i>, Lisbon, Portugal, 2020, pp. 479–480."
+  },
+  {
+   "id": "cb3c38f4",
+   "text": "J. Gala <i>et al.</i>, \"IndicTrans2: Towards high-quality and accessible machine translation models for all 22 scheduled Indian languages,\" <i>Trans. Mach. Learn. Res.</i>, 2023."
+  },
+  {
+   "id": "a53a6957",
+   "text": "G. Dinu, P. Mathur, M. Federico, and Y. Al-Onaizan, \"Training neural machine translation to apply terminology constraints,\" in <i>Proc. 57th Annu. Meeting ACL</i>, Florence, Italy, 2019, pp. 3063–3068."
+  },
+  {
+   "id": "9c5ca2f4",
+   "text": "P. Shiroya, D. Vaghasiya, M. Soni, V. Patel, and B. Y. Panchal, \"Book genre categorization using machine learning algorithms (K-nearest neighbor, support vector machine and logistic regression) using customized dataset,\" <i>Int. J. Comput. Sci. Mobile Comput.</i>, vol. 10, no. 3, pp. 14–25, Mar. 2021, doi: 10.47760/ijcsmc.2021.v10i03.002."
+  },
+  {
+   "id": "94514dc7",
+   "text": "\"google-translate-api-x,\" npm package, v10.7. [Online]. Available: https://www.npmjs.com/package/google-translate-api-x"
+  }
+ ]
+}

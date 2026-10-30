@@ -1,0 +1,586 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  Undo2, Redo2, Bold, Italic, Underline, Subscript, Superscript, RemoveFormatting, Plus, Star,
+  Share2, FileText, Columns2, Cloud, CloudOff, Loader2, AlertTriangle, ChevronDown,
+} from 'lucide-react';
+import Block from '../components/Blocks.jsx';
+import { TitleBlock, Authors, Abstract } from '../components/FrontMatter.jsx';
+import References, { Acknowledgment } from '../components/References.jsx';
+import IeeePages from '../components/IeeePages.jsx';
+import { EditorContext } from '../components/EditorContext.js';
+import { InsertList, Popover } from '../components/BlockMenu.jsx';
+import { PromptModal, ConfirmModal, ThemeButton, Logo, useToast } from '../components/ui.jsx';
+import { VersionHistory, FindReplace, LatexSource, Shortcuts, CompileError } from '../components/Dialogs.jsx';
+import { api } from '../lib/api.js';
+import { useTheme } from '../lib/theme.js';
+import { newBlock, convertBlock, numberBlocks, paperWords, uid, blankPaper, timeAgo } from '../lib/paper.js';
+
+// ── Undo history ─────────────────────────────────────────
+const MAX_HISTORY = 200;
+function historyReducer(state, action) {
+  switch (action.type) {
+    case 'load':
+      return { paper: action.paper, past: [], future: [], key: null, at: 0, dirty: false };
+    case 'set': {
+      const next = action.fn(state.paper);
+      if (next === state.paper) return state;
+      const now = Date.now();
+      const coalesce = action.key && action.key === state.key && now - state.at < 1500;
+      return {
+        paper: next,
+        past: coalesce ? state.past : [...state.past, state.paper].slice(-MAX_HISTORY),
+        future: [],
+        key: action.key || null,
+        at: now,
+        dirty: true,
+      };
+    }
+    case 'undo': {
+      if (!state.past.length) return state;
+      const prev = state.past[state.past.length - 1];
+      return { ...state, paper: prev, past: state.past.slice(0, -1), future: [state.paper, ...state.future], key: null, dirty: true };
+    }
+    case 'redo': {
+      if (!state.future.length) return state;
+      const [next, ...rest] = state.future;
+      return { ...state, paper: next, past: [...state.past, state.paper], future: rest, key: null, dirty: true };
+    }
+    default:
+      return state;
+  }
+}
+
+const exec = (cmd) => document.execCommand(cmd, false, null);
+
+function MenuBar({ menus }) {
+  const [open, setOpen] = useState(null);
+  return (
+    <nav className="menubar" onMouseLeave={() => {}}>
+      {menus.map((m) => (
+        <div key={m.label} className="menu-root">
+          <button
+            className={`menu-top ${open === m.label ? 'open' : ''}`}
+            onClick={() => setOpen(open === m.label ? null : m.label)}
+            onMouseEnter={() => open && setOpen(m.label)}
+          >
+            {m.label}
+          </button>
+          <Popover open={open === m.label} onClose={() => setOpen(null)} className="menu-pop">
+            {m.items.map((it, i) =>
+              it === '-' ? (
+                <div key={i} className="menu-sep" />
+              ) : (
+                <button
+                  key={it.label}
+                  className={`menu-item ${it.danger ? 'danger' : ''}`}
+                  disabled={it.disabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { setOpen(null); it.run(); }}
+                >
+                  {it.icon && <it.icon size={15} />}
+                  <span className="mi-label">{it.label}</span>
+                  {it.check !== undefined && <span className="mi-check">{it.check ? '✓' : ''}</span>}
+                  {it.keys && <span className="mi-keys">{it.keys}</span>}
+                </button>
+              ),
+            )}
+          </Popover>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+export default function Editor() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [theme, toggleTheme] = useTheme();
+
+  const [doc, setDoc] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [state, dispatch] = useReducer(historyReducer, { paper: null, past: [], future: [], key: null, at: 0, dirty: false });
+  const paper = state.paper;
+  const [view, setView] = useState(() => localStorage.getItem('paperdesk-view') || 'edit');
+  const [active, setActive] = useState(null);
+  const [focus, setFocus] = useState(null);
+  const [saveState, setSaveState] = useState('saved');
+  const [conflict, setConflict] = useState(null);
+  const [dialog, setDialog] = useState(null);
+  const [insertOpen, setInsertOpen] = useState(false);
+  const [name, setName] = useState('');
+  const revRef = useRef(null);
+  const savingRef = useRef(false);
+  const firstLoad = useRef(true);
+
+  useEffect(() => {
+    try { localStorage.setItem('paperdesk-view', view); } catch { /* ignore */ }
+  }, [view]);
+
+  // ── Load ───────────────────────────────────────────────
+  useEffect(() => {
+    let live = true;
+    firstLoad.current = true;
+    api.getDoc(id)
+      .then((d) => {
+        if (!live) return;
+        setDoc(d);
+        setName(d.name);
+        revRef.current = d.rev;
+        dispatch({ type: 'load', paper: d.paper });
+        document.title = `${d.name} · PaperDesk`;
+      })
+      .catch((e) => live && setLoadError(e.status === 404 ? 'This document does not exist or was deleted.' : e.message));
+    return () => { live = false; };
+  }, [id]);
+
+  // ── Autosave ───────────────────────────────────────────
+  const save = useCallback(async (force = false) => {
+    if (!paper || savingRef.current) return false;
+    savingRef.current = true;
+    setSaveState('saving');
+    try {
+      const r = await api.saveDoc(id, paper, force ? null : revRef.current);
+      revRef.current = r.rev;
+      setSaveState('saved');
+      setDoc((d) => d && { ...d, updatedAt: r.updatedAt });
+      return true;
+    } catch (e) {
+      if (e.status === 409) {
+        setConflict(e.data.doc);
+        setSaveState('conflict');
+      } else {
+        setSaveState('error');
+      }
+      return false;
+    } finally {
+      savingRef.current = false;
+    }
+  }, [id, paper]);
+
+  useEffect(() => {
+    if (!paper) return;
+    if (firstLoad.current) { firstLoad.current = false; return; }
+    if (!state.dirty || conflict) return;
+    setSaveState('unsaved');
+    const t = setTimeout(() => save(), 1000);
+    return () => clearTimeout(t);
+  }, [paper]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const warn = (e) => {
+      if (saveState === 'unsaved' || saveState === 'saving') { e.preventDefault(); e.returnValue = ''; }
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [saveState]);
+
+  // ── Paper operations ───────────────────────────────────
+  const setPaper = useCallback((fn, key) => dispatch({ type: 'set', fn, key }), []);
+  const requestFocus = (f) => setFocus({ ...f, n: Date.now() });
+  const blocksOf = (p) => p.blocks;
+  const mapBlocks = (fn) => setPaper((p) => ({ ...p, blocks: fn(p.blocks) }));
+
+  const focusPartFor = (b, atEnd = true) => {
+    if (b.type === 'list') return { id: b.id, part: `item-${atEnd ? b.items.length - 1 : 0}`, atEnd };
+    if (b.type === 'figure' || b.type === 'table') return { id: b.id, part: 'caption', atEnd };
+    if (b.type === 'equation') return null;
+    return { id: b.id, part: 'main', atEnd };
+  };
+
+  const ed = {
+    view,
+    paper,
+    active,
+    setActive,
+    focus,
+    labels: useMemo(() => (paper ? numberBlocks(paper.blocks) : {}), [paper]),
+    setPaper,
+    // Text edits pass a key so typing in one field merges into one undo step.
+    update(bid, patch, key, f) {
+      setPaper((p) => ({ ...p, blocks: p.blocks.map((b) => (b.id === bid ? { ...b, ...patch } : b)) }), key);
+      if (f) requestFocus(f);
+    },
+    insertAfter(bid, kind) {
+      const nb = typeof kind === 'string' ? newBlock(kind) : kind;
+      mapBlocks((bs) => {
+        const i = bid ? bs.findIndex((b) => b.id === bid) : bs.length - 1;
+        const n = [...bs];
+        n.splice(i + 1, 0, nb);
+        return n;
+      });
+      setActive(nb.id);
+      const f = focusPartFor(nb, false);
+      if (f) requestFocus(f);
+      return nb;
+    },
+    split(bid, before, after) {
+      const nb = { id: uid(), type: 'paragraph', html: after };
+      mapBlocks((bs) => {
+        const i = bs.findIndex((b) => b.id === bid);
+        const n = bs.map((b) => (b.id === bid ? { ...b, html: before } : b));
+        n.splice(i + 1, 0, nb);
+        return n;
+      });
+      requestFocus({ id: nb.id, part: 'main', atEnd: false });
+    },
+    backspaceAtStart(bid) {
+      const bs = blocksOf(paper);
+      const i = bs.findIndex((b) => b.id === bid);
+      const cur = bs[i];
+      const prev = bs[i - 1];
+      if (!prev) return false;
+      const empty = !(cur.html || '').replace(/<[^>]+>/g, '').trim();
+      if (empty) {
+        mapBlocks((x) => x.filter((b) => b.id !== bid));
+        const f = focusPartFor(prev, true);
+        if (f) requestFocus(f);
+        return true;
+      }
+      if (prev.type === 'paragraph') {
+        mapBlocks((x) => x.filter((b) => b.id !== bid).map((b) => (b.id === prev.id ? { ...b, html: (b.html || '') + cur.html } : b)));
+        requestFocus({ id: prev.id, part: 'main', atEnd: true });
+        return true;
+      }
+      return false;
+    },
+    remove(bid) {
+      mapBlocks((bs) => {
+        const n = bs.filter((b) => b.id !== bid);
+        return n.length ? n : [newBlock('paragraph')];
+      });
+      setActive(null);
+    },
+    move(bid, d) {
+      mapBlocks((bs) => {
+        const i = bs.findIndex((b) => b.id === bid);
+        const j = i + d;
+        if (j < 0 || j >= bs.length) return bs;
+        const n = [...bs];
+        [n[i], n[j]] = [n[j], n[i]];
+        return n;
+      });
+    },
+    duplicate(bid) {
+      mapBlocks((bs) => {
+        const i = bs.findIndex((b) => b.id === bid);
+        const n = [...bs];
+        n.splice(i + 1, 0, { ...structuredClone(bs[i]), id: uid() });
+        return n;
+      });
+    },
+    convert(bid, kind) {
+      mapBlocks((bs) => bs.map((b) => (b.id === bid ? convertBlock(b, kind) : b)));
+      requestFocus({ id: bid, part: kind === 'list' || kind === 'olist' ? 'item-0' : 'main', atEnd: true });
+    },
+  };
+
+  const activeBlock = paper?.blocks.find((b) => b.id === active);
+  const words = useMemo(() => (paper ? paperWords(paper) : 0), [paper]);
+
+  // ── Document actions ───────────────────────────────────
+  const flush = async () => {
+    if (saveState === 'saved') return true;
+    return save();
+  };
+  const rename = async (n) => {
+    const clean = n.trim() || 'Untitled document';
+    setName(clean);
+    if (clean === doc.name) return;
+    await api.renameDoc(id, clean);
+    setDoc((d) => ({ ...d, name: clean }));
+    document.title = `${clean} · PaperDesk`;
+    toast('Renamed');
+  };
+  const makeCopy = async (n) => {
+    await flush();
+    const c = await api.copyDoc(id, n);
+    toast(`Opened "${c.name}"`);
+    navigate(`/d/${c.id}`);
+  };
+  const newDoc = async () => {
+    const d = await api.createDoc('Untitled document', blankPaper());
+    window.open(`/d/${d.id}`, '_blank');
+  };
+  const downloadZip = async () => {
+    await flush();
+    window.location.href = `/api/docs/${id}/latex`;
+    toast('Downloading the LaTeX project for Overleaf');
+  };
+  const downloadPdf = async () => {
+    await flush();
+    const done = toast('Compiling with the IEEE template… this takes about 20 seconds', 'info', 0);
+    try {
+      const res = await fetch(`/api/docs/${id}/pdf`);
+      done();
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setDialog({ type: 'compileError', error: data.error, log: data.log });
+        return;
+      }
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(doc.name || 'paper').replace(/[^\w -]+/g, '').trim().replace(/\s+/g, '_')}_IEEE.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      toast('PDF downloaded', 'success');
+    } catch (e) {
+      done();
+      setDialog({ type: 'compileError', error: e.message });
+    }
+  };
+  const printIeee = () => {
+    setView('ieee');
+    setActive(null);
+    setTimeout(() => window.print(), 350);
+  };
+  const share = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      toast('Link copied. Anyone who can open this site can edit the document.', 'success');
+    } catch {
+      toast(window.location.href);
+    }
+  };
+  const toggleStar = async () => {
+    const s = !doc.starred;
+    setDoc((d) => ({ ...d, starred: s }));
+    await api.starDoc(id, s);
+  };
+  const insertBlock = (kind) => ed.insertAfter(active && paper.blocks.some((b) => b.id === active) ? active : null, kind);
+
+  // ── Keyboard shortcuts ─────────────────────────────────
+  useEffect(() => {
+    const onKey = (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const inTextarea = e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT';
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !inTextarea) { e.preventDefault(); dispatch({ type: e.shiftKey ? 'redo' : 'undo' }); }
+      else if (k === 'y' && !inTextarea) { e.preventDefault(); dispatch({ type: 'redo' }); }
+      else if (k === 's') { e.preventDefault(); save(); }
+      else if (k === 'p') { e.preventDefault(); printIeee(); }
+      else if (k === 'h' || (k === 'f' && e.shiftKey)) { e.preventDefault(); setDialog({ type: 'find' }); }
+      else if (k === 'e' && e.shiftKey) { e.preventDefault(); setView((v) => (v === 'edit' ? 'ieee' : 'edit')); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  if (loadError) {
+    return (
+      <div className="center-msg">
+        <AlertTriangle size={28} />
+        <p>{loadError}</p>
+        <Link className="btn primary" to="/">Back to documents</Link>
+      </div>
+    );
+  }
+  if (!paper || !doc) return <div className="center-msg"><Loader2 className="spin" size={26} /><p>Opening document…</p></div>;
+
+  const status = {
+    saved: [Cloud, `Saved ${timeAgo(doc.updatedAt)}`],
+    unsaved: [Cloud, 'Unsaved changes'],
+    saving: [Loader2, 'Saving…'],
+    error: [CloudOff, 'Could not save. Retrying when you edit again'],
+    conflict: [AlertTriangle, 'Changed elsewhere'],
+  }[saveState];
+
+  const menus = [
+    {
+      label: 'File',
+      items: [
+        { label: 'New document', run: newDoc },
+        { label: 'Open documents', run: () => navigate('/') },
+        { label: 'Make a copy', run: () => setDialog({ type: 'copy' }) },
+        { label: 'Rename', run: () => setDialog({ type: 'rename' }) },
+        '-',
+        { label: 'Version history', run: () => setDialog({ type: 'history' }) },
+        { label: 'Name current version', run: () => setDialog({ type: 'nameVersion' }) },
+        '-',
+        { label: 'Download IEEE PDF (compiled)', run: downloadPdf },
+        { label: 'Download LaTeX project (.zip)', run: downloadZip },
+        { label: 'View LaTeX source', run: () => flush().then(() => setDialog({ type: 'latex' })) },
+        { label: 'Print / save as PDF (browser)', keys: 'Ctrl+P', run: printIeee },
+        '-',
+        { label: 'Delete document', danger: true, run: () => setDialog({ type: 'delete' }) },
+      ],
+    },
+    {
+      label: 'Edit',
+      items: [
+        { label: 'Undo', keys: 'Ctrl+Z', disabled: !state.past.length, run: () => dispatch({ type: 'undo' }) },
+        { label: 'Redo', keys: 'Ctrl+Y', disabled: !state.future.length, run: () => dispatch({ type: 'redo' }) },
+        '-',
+        { label: 'Find and replace', keys: 'Ctrl+H', run: () => setDialog({ type: 'find' }) },
+        { label: 'Save now', keys: 'Ctrl+S', run: () => save() },
+      ],
+    },
+    {
+      label: 'View',
+      items: [
+        { label: 'Edit layout (one column)', check: view === 'edit', run: () => setView('edit') },
+        { label: 'IEEE layout (two columns)', check: view === 'ieee', run: () => setView('ieee') },
+        '-',
+        { label: theme === 'dark' ? 'Light mode' : 'Dark mode', run: toggleTheme },
+      ],
+    },
+    {
+      label: 'Insert',
+      items: [
+        ['paragraph', 'Paragraph'], ['section', 'Section'], ['subsection', 'Subsection'], ['subsubsection', 'Sub-subsection'],
+        ['list', 'Bulleted list'], ['olist', 'Numbered list'], ['equation', 'Equation'], ['figure', 'Figure'], ['table', 'Table'],
+      ].map(([k, label]) => ({ label, run: () => insertBlock(k) }))
+        .concat(['-', {
+          label: 'Reference',
+          run: () => setPaper((p) => ({ ...p, references: [...p.references, { id: uid(), text: '' }] })),
+        }]),
+    },
+    {
+      label: 'Help',
+      items: [{ label: 'Keyboard shortcuts', run: () => setDialog({ type: 'keys' }) }],
+    },
+  ];
+
+  const StatusIcon = status[0];
+  const turnInto = activeBlock && ['paragraph', 'section', 'subsection', 'subsubsection', 'list'].includes(activeBlock.type)
+    ? (activeBlock.type === 'list' && activeBlock.ordered ? 'olist' : activeBlock.type)
+    : '';
+
+  return (
+    <EditorContext.Provider value={ed}>
+      <div className={`editor-shell view-${view}`}>
+        <header className="topbar no-print">
+          <Link to="/" className="home-link" title="All documents"><Logo /></Link>
+          <div className="doc-meta">
+            <div className="doc-name-row">
+              <input
+                className="doc-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => rename(name)}
+                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                aria-label="Document name"
+                size={Math.max(8, Math.min(48, name.length + 1))}
+              />
+              <button className={`icon-btn star ${doc.starred ? 'on' : ''}`} onClick={toggleStar} title={doc.starred ? 'Unstar' : 'Star'}>
+                <Star size={16} fill={doc.starred ? 'currentColor' : 'none'} />
+              </button>
+              <span className={`save-state ${saveState}`} title={status[1]}>
+                <StatusIcon size={14} className={saveState === 'saving' ? 'spin' : ''} /> <span className="save-text">{status[1]}</span>
+              </span>
+            </div>
+            <MenuBar menus={menus} />
+          </div>
+          <div className="top-actions">
+            <ThemeButton theme={theme} toggle={toggleTheme} />
+            <button className="btn primary share" onClick={share}><Share2 size={15} /> Share</button>
+          </div>
+        </header>
+
+        <div className="toolbar no-print" onMouseDown={(e) => e.target.closest('button') && e.preventDefault()}>
+          <button className="tool" title="Undo (Ctrl+Z)" disabled={!state.past.length} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={17} /></button>
+          <button className="tool" title="Redo (Ctrl+Y)" disabled={!state.future.length} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={17} /></button>
+          <span className="tool-sep" />
+          <select
+            className="tool-select"
+            value={turnInto}
+            disabled={!turnInto}
+            onChange={(e) => ed.convert(activeBlock.id, e.target.value)}
+            title="Block style"
+          >
+            <option value="" disabled>Style</option>
+            <option value="paragraph">Normal text</option>
+            <option value="section">Section</option>
+            <option value="subsection">Subsection</option>
+            <option value="subsubsection">Sub-subsection</option>
+            <option value="list">Bulleted list</option>
+            <option value="olist">Numbered list</option>
+          </select>
+          <span className="tool-sep" />
+          <button className="tool" title="Bold (Ctrl+B)" onClick={() => exec('bold')}><Bold size={17} /></button>
+          <button className="tool" title="Italic (Ctrl+I)" onClick={() => exec('italic')}><Italic size={17} /></button>
+          <button className="tool" title="Underline (Ctrl+U)" onClick={() => exec('underline')}><Underline size={17} /></button>
+          <button className="tool" title="Subscript" onClick={() => exec('subscript')}><Subscript size={17} /></button>
+          <button className="tool" title="Superscript" onClick={() => exec('superscript')}><Superscript size={17} /></button>
+          <button className="tool" title="Clear formatting" onClick={() => exec('removeFormat')}><RemoveFormatting size={17} /></button>
+          <span className="tool-sep" />
+          <div className="menu-root">
+            <button className="tool wide" onClick={() => setInsertOpen((o) => !o)} title="Insert a block below the selected one">
+              <Plus size={16} /> Insert <ChevronDown size={14} />
+            </button>
+            <Popover open={insertOpen} onClose={() => setInsertOpen(false)} className="menu-pop">
+              <InsertList onPick={(k) => { insertBlock(k); setInsertOpen(false); }} />
+            </Popover>
+          </div>
+          <div className="tool-spacer" />
+          <div className="segmented" role="tablist" aria-label="Layout">
+            <button className={view === 'edit' ? 'on' : ''} onClick={() => setView('edit')} role="tab" aria-selected={view === 'edit'}>
+              <FileText size={15} /> Edit
+            </button>
+            <button className={view === 'ieee' ? 'on' : ''} onClick={() => setView('ieee')} role="tab" aria-selected={view === 'ieee'}>
+              <Columns2 size={15} /> IEEE
+            </button>
+          </div>
+          <span className="word-count">{words.toLocaleString()} words</span>
+        </div>
+
+        {conflict && (
+          <div className="banner warn no-print">
+            <AlertTriangle size={16} />
+            <span>Someone else saved this document while you were editing. Your latest changes are not saved yet.</span>
+            <button className="btn" onClick={() => { revRef.current = conflict.rev; dispatch({ type: 'load', paper: conflict.paper }); setDoc(conflict); setConflict(null); setSaveState('saved'); firstLoad.current = true; }}>Load their version</button>
+            <button className="btn primary" onClick={async () => { setConflict(null); await save(true); }}>Keep mine</button>
+          </div>
+        )}
+
+        <main className="canvas" onMouseDown={(e) => e.target === e.currentTarget && setActive(null)}>
+          {view === 'ieee' ? (
+            <IeeePages />
+          ) : (
+            <article className="page plain">
+              <div className="front">
+                <TitleBlock />
+                <Authors />
+              </div>
+              <div className="body-cols">
+                <Abstract />
+                {paper.blocks.map((b, i) => (
+                  <Block key={b.id} block={b} index={i} total={paper.blocks.length} />
+                ))}
+                <Acknowledgment />
+                <References />
+              </div>
+            </article>
+          )}
+        </main>
+      </div>
+
+      {dialog?.type === 'rename' && <PromptModal title="Rename document" label="Name" initial={name} onClose={() => setDialog(null)} onSubmit={(n) => { setDialog(null); rename(n); }} />}
+      {dialog?.type === 'copy' && <PromptModal title="Make a copy" label="Name of the copy" initial={`Copy of ${name}`} confirm="Make a copy" onClose={() => setDialog(null)} onSubmit={(n) => { setDialog(null); makeCopy(n); }} />}
+      {dialog?.type === 'nameVersion' && <PromptModal title="Name current version" label="Version name" initial="Draft for review" onClose={() => setDialog(null)} onSubmit={async (n) => { setDialog(null); await flush(); await api.nameVersion(id, n); toast('Version saved', 'success'); }} />}
+      {dialog?.type === 'delete' && (
+        <ConfirmModal
+          title="Delete this document?"
+          message={`"${name}" will be deleted for everyone who uses this site. This can't be undone.`}
+          onClose={() => setDialog(null)}
+          onConfirm={async () => { await api.deleteDoc(id); toast('Document deleted'); navigate('/'); }}
+        />
+      )}
+      {dialog?.type === 'history' && (
+        <VersionHistory
+          docId={id}
+          onClose={() => setDialog(null)}
+          onRestored={(d) => { revRef.current = d.rev; firstLoad.current = true; dispatch({ type: 'load', paper: d.paper }); setDoc(d); setDialog(null); toast('Version restored', 'success'); }}
+          flush={flush}
+        />
+      )}
+      {dialog?.type === 'find' && <FindReplace paper={paper} setPaper={setPaper} onClose={() => setDialog(null)} />}
+      {dialog?.type === 'latex' && <LatexSource docId={id} onClose={() => setDialog(null)} />}
+      {dialog?.type === 'keys' && <Shortcuts onClose={() => setDialog(null)} />}
+      {dialog?.type === 'compileError' && <CompileError error={dialog.error} log={dialog.log} onZip={downloadZip} onClose={() => setDialog(null)} />}
+    </EditorContext.Provider>
+  );
+}

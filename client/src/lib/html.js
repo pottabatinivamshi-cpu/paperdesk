@@ -1,0 +1,93 @@
+// Keeps inline formatting (bold, italic, sub, sup, underline) and drops everything else.
+const KEEP = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', SUB: 'sub', SUP: 'sup', U: 'u' };
+
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function walk(node) {
+  let out = '';
+  for (const n of node.childNodes) {
+    if (n.nodeType === 3) out += esc(n.nodeValue.replace(/ /g, ' '));
+    else if (n.nodeType === 1) {
+      const tag = KEEP[n.nodeName];
+      // Browsers style text with spans (e.g. after execCommand); map them back to tags.
+      const st = n.style || {};
+      const bold = n.nodeName === 'SPAN' && (st.fontWeight === 'bold' || Number(st.fontWeight) >= 600);
+      const ital = n.nodeName === 'SPAN' && st.fontStyle === 'italic';
+      let inner = walk(n);
+      if (n.nodeName === 'BR' || n.nodeName === 'DIV' || n.nodeName === 'P') inner = inner && ` ${inner}`;
+      if (bold) inner = `<b>${inner}</b>`;
+      if (ital) inner = `<i>${inner}</i>`;
+      out += tag && inner ? `<${tag}>${inner}</${tag}>` : inner;
+    }
+  }
+  return out;
+}
+
+export function sanitize(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html || '';
+  return walk(t.content)
+    .replace(/<(b|i|sub|sup|u)><\/\1>/g, '')
+    .replace(/<\/(b|i|sub|sup|u)><\1>/g, '');
+}
+
+export function textOnly(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html || '';
+  return (t.content.textContent || '').replace(/ /g, ' ');
+}
+
+// Splits an element's HTML at the caret: [before, after].
+export function splitAtCaret(el) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return null;
+  const r = sel.getRangeAt(0);
+  if (!el.contains(r.startContainer)) return null;
+  const before = document.createRange();
+  before.selectNodeContents(el);
+  before.setEnd(r.startContainer, r.startOffset);
+  const after = document.createRange();
+  after.selectNodeContents(el);
+  after.setStart(r.endContainer, r.endOffset);
+  const html = (range) => {
+    const d = document.createElement('div');
+    d.appendChild(range.cloneContents());
+    return sanitize(d.innerHTML);
+  };
+  return [html(before), html(after)];
+}
+
+export function caretAtStart(el) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount || !sel.isCollapsed) return false;
+  const r = sel.getRangeAt(0);
+  const pre = document.createRange();
+  pre.selectNodeContents(el);
+  pre.setEnd(r.startContainer, r.startOffset);
+  return pre.toString().length === 0;
+}
+
+export function placeCaret(el, atEnd = true) {
+  el.focus();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(!atEnd);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+// Find/replace on visible text only, never inside tags.
+export function replaceInHtml(html, find, repl, matchCase) {
+  if (!find) return { html, count: 0 };
+  const re = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), matchCase ? 'g' : 'gi');
+  let count = 0;
+  const out = String(html).replace(/(<[^>]+>)|([^<]+)/g, (m, tag, text) => {
+    if (tag) return tag;
+    return text.replace(re, () => {
+      count++;
+      return esc(repl);
+    });
+  });
+  return { html: out, count };
+}
