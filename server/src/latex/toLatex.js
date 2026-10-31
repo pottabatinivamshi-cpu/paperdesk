@@ -35,6 +35,9 @@ function escapeText(s, ctx) {
       case '&': case '%': case '$': case '#': case '_': case '{': case '}': out += '\\' + ch; break;
       case '~': out += '\\textasciitilde{}'; break;
       case '^': out += '\\textasciicircum{}'; break;
+      // A straight " opens after a space, bracket or line start and closes otherwise, so
+      // "BPR: ..." prints with proper ``curly'' quotes instead of two closing ones.
+      case '"': out += /(^|[\s(\[{\/-])$/.test(out) ? '``' : "''"; break;
       default: out += SYMBOLS[ch] ?? ch;
     }
   }

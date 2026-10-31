@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Undo2, Redo2, Bold, Italic, Underline, Subscript, Superscript, RemoveFormatting, Plus, Star,
-  Share2, FileText, Columns2, Cloud, CloudOff, Loader2, AlertTriangle, ChevronDown,
+  Share2, FileText, Columns2, Cloud, CloudOff, Loader2, AlertTriangle, ChevronDown, ListChecks,
 } from 'lucide-react';
 import Block from '../components/Blocks.jsx';
 import { TitleBlock, Authors, Abstract } from '../components/FrontMatter.jsx';
@@ -14,6 +14,9 @@ import { PromptModal, ConfirmModal, ThemeButton, Logo, useToast } from '../compo
 import { VersionHistory, FindReplace, LatexSource, Shortcuts, CompileError } from '../components/Dialogs.jsx';
 import { api } from '../lib/api.js';
 import { useTheme } from '../lib/theme.js';
+import CitePicker from '../components/CitePicker.jsx';
+import CheckPanel from '../components/CheckPanel.jsx';
+import { withCitationsKept, sortByFirstCitation } from '../lib/cite.js';
 import { newBlock, convertBlock, numberBlocks, paperWords, uid, blankPaper, timeAgo } from '../lib/paper.js';
 
 // ── Undo history ─────────────────────────────────────────
@@ -23,7 +26,8 @@ function historyReducer(state, action) {
     case 'load':
       return { paper: action.paper, past: [], future: [], key: null, at: 0, dirty: false };
     case 'set': {
-      const next = action.fn(state.paper);
+      // Citations follow their references when the list changes (add, delete, reorder).
+      const next = withCitationsKept(state.paper, action.fn(state.paper));
       if (next === state.paper) return state;
       const now = Date.now();
       const coalesce = action.key && action.key === state.key && now - state.at < 1500;
@@ -108,6 +112,8 @@ export default function Editor() {
   const [saveState, setSaveState] = useState('saved');
   const [conflict, setConflict] = useState(null);
   const [dialog, setDialog] = useState(null);
+  const [checkOpen, setCheckOpen] = useState(false);
+  const [pageCount, setPageCount] = useState(null); // from the IEEE view's last layout
   const [insertOpen, setInsertOpen] = useState(false);
   const [name, setName] = useState('');
   const revRef = useRef(null);
@@ -180,7 +186,9 @@ export default function Editor() {
   const setPaper = useCallback((fn, key) => dispatch({ type: 'set', fn, key }), []);
   const requestFocus = (f) => setFocus({ ...f, n: Date.now() });
   // Visible characters in a piece of block HTML (what a caret offset counts).
-  const textLength = (html) => { const d = document.createElement('div'); d.innerHTML = html || ''; return d.textContent.length; };
+  const textOf = (html) => { const d = document.createElement('div'); d.innerHTML = html || ''; return d.textContent; };
+  const textLength = (html) => textOf(html).length;
+  const escapeHtml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const blocksOf = (p) => p.blocks;
   const mapBlocks = (fn) => setPaper((p) => ({ ...p, blocks: fn(p.blocks) }));
 
@@ -198,6 +206,7 @@ export default function Editor() {
     setActive,
     focus,
     requestFocus,
+    reportPages: setPageCount,
     labels: useMemo(() => (paper ? numberBlocks(paper.blocks) : {}), [paper]),
     setPaper,
     // Text edits pass a key so typing in one field merges into one undo step.
@@ -228,27 +237,54 @@ export default function Editor() {
       });
       requestFocus({ id: nb.id, part: 'main', atEnd: false });
     },
+    // Backspace with the caret at the very start of a block, as in Google Docs:
+    // an empty block disappears; otherwise its text joins the block above (paragraph, heading
+    // or the last list item) with the caret at the join. Above a figure, table or equation it
+    // selects that object, so a second Backspace deletes it. A heading at the very top just
+    // turns into normal text.
     backspaceAtStart(bid) {
       const bs = blocksOf(paper);
       const i = bs.findIndex((b) => b.id === bid);
       const cur = bs[i];
       const prev = bs[i - 1];
-      if (!prev) return false;
-      const empty = !(cur.html || '').replace(/<[^>]+>/g, '').trim();
+      const isHeading = (b) => ['section', 'subsection', 'subsubsection'].includes(b.type);
+      const curHtml = isHeading(cur) ? escapeHtml(cur.text || '') : cur.html || '';
+      const empty = !curHtml.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim();
+      if (!prev) {
+        if (isHeading(cur)) { this.convert(bid, 'paragraph'); return true; }
+        return false;
+      }
       if (empty) {
         mapBlocks((x) => x.filter((b) => b.id !== bid));
         const f = focusPartFor(prev, true);
         if (f) requestFocus(f);
+        else { document.activeElement?.blur?.(); setActive(prev.id); }
         return true;
       }
       if (prev.type === 'paragraph') {
-        mapBlocks((x) => x.filter((b) => b.id !== bid).map((b) => (b.id === prev.id ? { ...b, html: (b.html || '') + cur.html } : b)));
-        // Caret goes to the join, as in Google Docs, not to the end of the merged text.
         const joinAt = textLength(prev.html);
+        mapBlocks((x) => x.filter((b) => b.id !== bid).map((b) => (b.id === prev.id ? { ...b, html: (b.html || '') + curHtml } : b)));
         requestFocus({ id: prev.id, part: 'main', atEnd: true, offset: joinAt });
         return true;
       }
-      return false;
+      if (isHeading(prev)) {
+        const joinAt = (prev.text || '').length;
+        const add = textOf(curHtml);
+        mapBlocks((x) => x.filter((b) => b.id !== bid).map((b) => (b.id === prev.id ? { ...b, text: (b.text || '') + add } : b)));
+        requestFocus({ id: prev.id, part: 'main', atEnd: true, offset: joinAt });
+        return true;
+      }
+      if (prev.type === 'list' && prev.items?.length) {
+        const k = prev.items.length - 1;
+        const joinAt = textLength(prev.items[k]);
+        mapBlocks((x) => x.filter((b) => b.id !== bid).map((b) => (b.id === prev.id ? { ...b, items: b.items.map((it, j) => (j === k ? it + curHtml : it)) } : b)));
+        requestFocus({ id: prev.id, part: `item-${k}`, atEnd: true, offset: joinAt });
+        return true;
+      }
+      // Figure, table or equation above: select it.
+      document.activeElement?.blur?.();
+      setActive(prev.id);
+      return true;
     },
     remove(bid) {
       mapBlocks((bs) => {
@@ -357,6 +393,23 @@ export default function Editor() {
     };
     setTimeout(check, 200);
   };
+  // Scroll to something the checker found and flash it.
+  const goTo = (target) => {
+    if (target === 'ieee') { setView('ieee'); return; }
+    const sel = {
+      title: '.paper-title', abstract: '.front-abstract, [data-item="abstract"]', refs: '.references', ack: '.ack',
+    }[target] || `[data-block="${CSS.escape(target)}"]`;
+    const el = document.querySelector(`.canvas ${sel.split(', ').join(', .canvas ')}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (paper.blocks.some((b) => b.id === target)) setActive(target);
+    // An animation, not a class: selecting the block re-renders its className.
+    el.animate?.([
+      { boxShadow: '0 0 0 4px rgba(255,196,0,.7)', backgroundColor: 'rgba(255,220,80,.28)' },
+      { boxShadow: '0 0 0 4px rgba(255,196,0,.7)', backgroundColor: 'rgba(255,220,80,.28)', offset: 0.35 },
+      { boxShadow: '0 0 0 4px rgba(255,196,0,0)', backgroundColor: 'rgba(255,220,80,0)' },
+    ], { duration: 1600, easing: 'ease-out' });
+  };
   const share = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -404,6 +457,7 @@ export default function Editor() {
       else if (k === 'y' && !inTextarea) { e.preventDefault(); dispatch({ type: 'redo' }); }
       else if (k === 's') { e.preventDefault(); save(); }
       else if (k === 'p') { e.preventDefault(); printIeee(); }
+      else if (k === 'k' && e.altKey) { e.preventDefault(); setCheckOpen((o) => !o); }
       else if (k === 'h' || (k === 'f' && e.shiftKey)) { e.preventDefault(); setDialog({ type: 'find' }); }
       else if (k === 'e' && e.shiftKey) { e.preventDefault(); setView((v) => (v === 'edit' ? 'ieee' : 'edit')); }
     };
@@ -486,6 +540,13 @@ export default function Editor() {
         }]),
     },
     {
+      label: 'Tools',
+      items: [
+        { label: 'Check paper', keys: 'Ctrl+Alt+K', check: checkOpen, run: () => setCheckOpen((o) => !o) },
+        { label: 'Number references in citation order', run: () => setPaper((p) => sortByFirstCitation(p)) },
+      ],
+    },
+    {
       label: 'Help',
       items: [{ label: 'Keyboard shortcuts', run: () => setDialog({ type: 'keys' }) }],
     },
@@ -498,7 +559,7 @@ export default function Editor() {
 
   return (
     <EditorContext.Provider value={ed}>
-      <div className={`editor-shell view-${view}`}>
+      <div className={`editor-shell view-${view} ${checkOpen ? 'with-panel' : ''}`}>
         <header className="topbar no-print">
           <Link to="/" className="home-link" title="All documents"><Logo /></Link>
           <div className="doc-meta">
@@ -571,6 +632,9 @@ export default function Editor() {
               <Columns2 size={15} /> IEEE
             </button>
           </div>
+          <button className={`tool wide check-btn ${checkOpen ? 'on' : ''}`} onClick={() => setCheckOpen((o) => !o)} title="Check the paper before submitting (Ctrl+Alt+K)">
+            <ListChecks size={16} /> Check
+          </button>
           <span className="word-count">{words.toLocaleString()} words</span>
         </div>
 
@@ -624,10 +688,12 @@ export default function Editor() {
           flush={flush}
         />
       )}
+      {checkOpen && <CheckPanel paper={paper} setPaper={setPaper} labels={ed.labels} pageCount={pageCount} onGo={goTo} onClose={() => setCheckOpen(false)} />}
       {dialog?.type === 'find' && <FindReplace paper={paper} setPaper={setPaper} onClose={() => setDialog(null)} />}
       {dialog?.type === 'latex' && <LatexSource docId={id} onClose={() => setDialog(null)} />}
       {dialog?.type === 'keys' && <Shortcuts onClose={() => setDialog(null)} />}
       {dialog?.type === 'compileError' && <CompileError error={dialog.error} log={dialog.log} onZip={downloadZip} onClose={() => setDialog(null)} />}
+      <CitePicker />
     </EditorContext.Provider>
   );
 }

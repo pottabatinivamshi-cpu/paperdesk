@@ -27,9 +27,8 @@ function Heading({ block }) {
           if (e.key === 'Enter') {
             e.preventDefault();
             ed.insertAfter(block.id, 'paragraph');
-          } else if (e.key === 'Backspace' && !block.text) {
-            e.preventDefault();
-            ed.convert(block.id, 'paragraph');
+          } else if (e.key === 'Backspace' && window.getSelection()?.isCollapsed && caretAtStart(e.currentTarget)) {
+            if (ed.backspaceAtStart(block.id)) e.preventDefault();
           }
         }}
       />

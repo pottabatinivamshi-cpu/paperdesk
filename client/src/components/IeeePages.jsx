@@ -308,6 +308,9 @@ export default function IeeePages() {
     setPages(next);
   }, [tick, itemsKey, pages, frontH]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Let the checker know how many pages the paper takes.
+  useEffect(() => { if (pages) ed.reportPages?.(pages.length); }, [pages]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Put the caret back after blocks move between columns, unless a block has just asked for
   // focus itself (Enter made a new paragraph or reference): that request wins.
   useLayoutEffect(() => {
