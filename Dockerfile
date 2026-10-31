@@ -4,6 +4,7 @@ WORKDIR /app/client
 COPY client/package.json client/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY client/ ./
+COPY shared/ /app/shared/
 RUN npm run build
 
 # ── 2. Server with LaTeX for the IEEE PDF button ─────────
@@ -19,6 +20,7 @@ WORKDIR /app
 COPY server/package.json server/package-lock.json server/
 RUN cd server && npm ci --omit=dev --no-audit --no-fund
 COPY server/ server/
+COPY shared/ shared/
 COPY --from=client /app/client/dist client/dist
 
 ENV NODE_ENV=production

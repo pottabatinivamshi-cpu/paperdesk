@@ -317,11 +317,15 @@ export default function Block({ block, index, total }) {
   const ed = useEditor();
   const C = RENDER[block.type] || Paragraph;
   const wide = (block.type === 'figure' || block.type === 'table') && block.wide;
+  // Co-authors editing this block right now.
+  const here = ed.peerBlocks?.[block.id];
   return (
     <div
-      className={`block b-${block.type} ${ed.active === block.id ? 'is-active' : ''} ${wide ? 'span-all' : ''}`}
+      className={`block b-${block.type} ${ed.active === block.id ? 'is-active' : ''} ${wide ? 'span-all' : ''} ${here ? 'peer-here' : ''}`}
       data-block={block.id}
+      style={here ? { '--peer': here[0].color } : undefined}
     >
+      {here && <div className="peer-flag no-print" contentEditable={false} style={{ background: here[0].color }}>{here.map((x) => x.name).join(', ')}</div>}
       <C block={block} />
     </div>
   );

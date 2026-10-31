@@ -382,3 +382,14 @@ kbd { padding: 2px 7px; border: 1px solid var(--border-strong); border-bottom-wi
 .flash { animation: flash 1.5s ease-out; border-radius: 4px; }
 @keyframes flash { 0%, 30% { box-shadow: 0 0 0 4px rgba(255, 196, 0, .65); background: rgba(255, 220, 80, .25); } 100% { box-shadow: 0 0 0 4px rgba(255,196,0,0); background: transparent; } }
 @media (max-width: 1100px) { .editor-shell.with-panel .canvas { padding-right: 0; } .check-panel { top: auto; height: 55vh; left: 12px; width: auto; } }
+
+/* Live editing: who else is here */
+.peers { display: flex; align-items: center; gap: 2px; margin-right: 6px; }
+.peer-dot {
+  width: 28px; height: 28px; border-radius: 50%; display: inline-grid; place-items: center;
+  color: #fff; font: 600 11.5px var(--sans); border: 2px solid var(--surface); margin-left: -6px;
+}
+.peer-dot.more { background: var(--hover); color: var(--text); }
+.peer-me { padding: 0; border: 0; background: none; cursor: pointer; margin-left: 4px; }
+.peer-me .peer-dot { margin-left: 0; outline: 2px solid var(--border); }
+.save-state.offline { color: #b06000; }

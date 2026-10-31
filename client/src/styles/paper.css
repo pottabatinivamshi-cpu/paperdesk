@@ -261,3 +261,10 @@
   .blk-equation .eq-row:hover { background: none; }
   .editable:empty::before { content: none; }
 }
+
+/* A co-author is editing this block */
+.block.peer-here { box-shadow: -3px 0 0 0 var(--peer); }
+.peer-flag {
+  position: absolute; top: -9px; right: 0; z-index: 3; padding: 1px 7px; border-radius: 6px 6px 6px 0;
+  color: #fff; font: 600 10.5px/1.5 var(--sans); white-space: nowrap; pointer-events: none;
+}

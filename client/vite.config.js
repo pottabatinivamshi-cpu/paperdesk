@@ -7,8 +7,9 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    fs: { allow: ['..'] }, // shared/sync.js lives next to client/
     proxy: {
-      '/api': api,
+      '/api': { target: api, ws: true }, // ws: live editing
       '/uploads': api,
     },
   },

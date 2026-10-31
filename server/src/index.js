@@ -14,6 +14,7 @@ import { paperToLatex } from './latex/toLatex.js';
 import { seedIfEmpty } from './seed.js';
 import { createDiskFiles, createMongoFiles, mimeOf, safeName } from './storage/files.js';
 import { createAuth } from './auth.js';
+import { createLive } from './live.js';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || 'data');
@@ -65,7 +66,16 @@ function snapshot(doc, label) {
   doc.revisions = doc.revisions.slice(0, MAX_REVISIONS);
 }
 
+// An automatic history entry at most every few minutes.
+function snapshotIfDue(doc) {
+  const lastAt = doc.revisions?.[0]?.at;
+  if (!lastAt || Date.now() - Date.parse(lastAt) > REVISION_EVERY_MS) snapshot(doc);
+}
+
 const publicDoc = ({ revisions, ...d }) => ({ ...d, revisionCount: (revisions || []).length });
+// Live editing is set up once the HTTP server exists (bottom of this file).
+let live = { currentPaper: (d) => d.paper, isLive: () => false, flush: async () => {}, reset: async () => {}, close: () => {}, flushAll: async () => {} };
+const withLivePaper = (doc) => doc && { ...doc, paper: live.currentPaper(doc) };
 
 // ── Documents ────────────────────────────────────────────
 app.get('/api/docs', wrap(async (req, res) => {
@@ -95,7 +105,7 @@ app.post('/api/docs', wrap(async (req, res) => {
 }));
 
 app.get('/api/docs/:id', wrap(async (req, res) => {
-  const doc = await store.get(req.params.id);
+  const doc = withLivePaper(await store.get(req.params.id));
   if (!doc) return res.status(404).json({ error: 'Document not found' });
   res.json(publicDoc(doc));
 }));
@@ -106,6 +116,10 @@ app.put('/api/docs/:id', wrap(async (req, res) => {
   if (!doc) return res.status(404).json({ error: 'Document not found' });
   const { paper, baseRev } = req.body || {};
   if (!paper) return res.status(400).json({ error: 'Missing paper' });
+  if (live.isLive(doc.id)) {
+    // People are editing live; a whole-paper save would undo their typing.
+    return res.status(409).json({ error: 'This document is being edited live. Reload to join in.', doc: publicDoc(withLivePaper(doc)) });
+  }
   if (baseRev != null && baseRev !== doc.rev) {
     log(`⚠️  Save conflict on "${doc.name}" (client rev ${baseRev}, server rev ${doc.rev})`);
     return res.status(409).json({ error: 'This document was changed somewhere else.', doc: publicDoc(doc) });
@@ -113,8 +127,7 @@ app.put('/api/docs/:id', wrap(async (req, res) => {
   doc.paper = paper;
   doc.rev = (doc.rev || 1) + 1;
   doc.updatedAt = now();
-  const lastAt = doc.revisions?.[0]?.at;
-  if (!lastAt || Date.now() - Date.parse(lastAt) > REVISION_EVERY_MS) snapshot(doc);
+  snapshotIfDue(doc);
   await store.replace(doc.id, doc);
   log(`💾 Saved "${doc.name}" · rev ${doc.rev} · ${wordCount(paper)} words`);
   res.json({ rev: doc.rev, updatedAt: doc.updatedAt });
@@ -146,7 +159,7 @@ app.post('/api/docs/:id/copy', wrap(async (req, res) => {
     updatedAt: t,
     rev: 1,
     starred: false,
-    paper: structuredClone(src.paper),
+    paper: structuredClone(live.currentPaper(src)),
     revisions: [],
   };
   snapshot(doc, `Copied from "${src.name}"`);
@@ -157,6 +170,7 @@ app.post('/api/docs/:id/copy', wrap(async (req, res) => {
 
 app.delete('/api/docs/:id', wrap(async (req, res) => {
   const doc = await store.get(req.params.id);
+  live.close(req.params.id);
   const ok = await store.remove(req.params.id);
   if (!ok) return res.status(404).json({ error: 'Document not found' });
   log(`🗑️  Deleted "${doc?.name}"`);
@@ -178,6 +192,7 @@ app.get('/api/docs/:id/revisions/:rid', wrap(async (req, res) => {
 }));
 
 app.post('/api/docs/:id/revisions', wrap(async (req, res) => {
+  await live.flush(req.params.id);
   const doc = await store.get(req.params.id);
   if (!doc) return res.status(404).json({ error: 'Document not found' });
   snapshot(doc, (req.body?.label || 'Named version').slice(0, 80));
@@ -190,11 +205,13 @@ app.post('/api/docs/:id/revisions/:rid/restore', wrap(async (req, res) => {
   const doc = await store.get(req.params.id);
   const r = doc?.revisions?.find((x) => x.id === req.params.rid);
   if (!r) return res.status(404).json({ error: 'Version not found' });
+  doc.paper = live.currentPaper(doc);
   snapshot(doc, 'Before restore');
   doc.paper = structuredClone(r.paper);
   doc.rev = (doc.rev || 1) + 1;
   doc.updatedAt = now();
   await store.replace(doc.id, doc);
+  await live.reset(doc.id, doc.paper);
   log(`⏪ Restored "${doc.name}" to the version from ${r.at}`);
   res.json(publicDoc(doc));
 }));
@@ -266,13 +283,13 @@ app.get('/api/docs/:id/latex', wrap(async (req, res) => {
   const doc = await store.get(req.params.id);
   if (!doc) return res.status(404).json({ error: 'Document not found' });
   log(`📦 Exporting LaTeX for "${doc.name}"`);
-  await zipProject(doc, files, res);
+  await zipProject(withLivePaper(doc), files, res);
 }));
 
 app.get('/api/docs/:id/latex/source', wrap(async (req, res) => {
   const doc = await store.get(req.params.id);
   if (!doc) return res.status(404).json({ error: 'Document not found' });
-  const { tex, engine } = paperToLatex(doc.paper);
+  const { tex, engine } = paperToLatex(live.currentPaper(doc));
   res.json({ tex, engine });
 }));
 
@@ -280,7 +297,7 @@ app.get('/api/docs/:id/pdf', wrap(async (req, res) => {
   const doc = await store.get(req.params.id);
   if (!doc) return res.status(404).json({ error: 'Document not found' });
   log(`🛠️  Compiling PDF for "${doc.name}"…`);
-  const out = await compilePdf(doc, files);
+  const out = await compilePdf(withLivePaper(doc), files);
   if (out.error) {
     log(`❌ PDF failed: ${out.error}`);
     return res.status(out.status || 500).json({ error: out.error, log: out.log });
@@ -304,4 +321,15 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: err.message || 'Server error' });
 });
 
-app.listen(PORT, () => log(`🚀 PaperDesk running on http://localhost:${PORT}`));
+const server = app.listen(PORT, () => log(`🚀 PaperDesk running on http://localhost:${PORT}`));
+live = createLive({ server, store, auth, log, snapshotIfDue, wordCount });
+log('🤝 Live editing is on');
+
+// Render stops the old server on every deploy: write open live rooms first.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.once(sig, async () => {
+    log(`🛑 ${sig}: saving open documents…`);
+    await live.flushAll().catch(() => {});
+    process.exit(0);
+  });
+}

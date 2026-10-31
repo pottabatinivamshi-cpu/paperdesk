@@ -62,6 +62,8 @@ export function createAuth(password, log) {
         res.json({ ok: true });
       });
     },
+    // For the live-editing WebSocket handshake, which has no Express response to send.
+    check: isAuthed,
     // Everything else under /api and /uploads needs the password.
     guard(req, res, next) {
       if (isAuthed(req)) return next();

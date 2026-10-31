@@ -18,6 +18,7 @@ import CitePicker from '../components/CitePicker.jsx';
 import CheckPanel from '../components/CheckPanel.jsx';
 import PasteDrop from '../components/PasteDrop.jsx';
 import { withCitationsKept, sortByFirstCitation } from '../lib/cite.js';
+import { useLive, applyEdits, colorFor } from '../lib/useLive.js';
 import { newBlock, convertBlock, numberBlocks, paperWords, uid, blankPaper, timeAgo } from '../lib/paper.js';
 
 // ── Undo history ─────────────────────────────────────────
@@ -41,6 +42,15 @@ function historyReducer(state, action) {
         dirty: true,
       };
     }
+    // Someone else's edits: applied to the paper and to the undo history, so undo only ever
+    // takes back your own changes. Not marked dirty: the live server already has them.
+    case 'remote': {
+      const f = (p) => applyEdits(p, action.edits);
+      return { ...state, paper: f(state.paper), past: state.past.map(f), future: state.future.map(f), key: null };
+    }
+    // The server's paper on (re)connect or after a version restore.
+    case 'replace':
+      return { ...state, paper: action.paper, past: action.keepHistory ? state.past : [], future: action.keepHistory ? state.future : [], key: null };
     case 'undo': {
       if (!state.past.length) return state;
       const prev = state.past[state.past.length - 1];
@@ -114,6 +124,7 @@ export default function Editor() {
   const [conflict, setConflict] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [checkOpen, setCheckOpen] = useState(false);
+  const [myName, setMyName] = useState(() => { try { return localStorage.getItem('paperdesk-name') || ''; } catch { return ''; } });
   const [pageCount, setPageCount] = useState(null); // from the IEEE view's last layout
   const [insertOpen, setInsertOpen] = useState(false);
   const [name, setName] = useState('');
@@ -141,6 +152,21 @@ export default function Editor() {
       .catch((e) => live && setLoadError(e.status === 404 ? 'This document does not exist or was deleted.' : e.message));
     return () => { live = false; };
   }, [id]);
+
+  // ── Live editing ───────────────────────────────────────
+  const live = useLive({ id, paper, ready: !!doc, dispatch, name: myName, active });
+  const isLive = live.status === 'live' || live.status === 'offline' || live.status === 'connecting';
+  const peerBlocks = useMemo(() => {
+    const m = {};
+    for (const pr of live.peers) if (pr.block) (m[pr.block] ||= []).push(pr);
+    return m;
+  }, [live.peers]);
+  const saveName = (n) => {
+    const clean = n.trim().slice(0, 40);
+    if (!clean) return;
+    try { localStorage.setItem('paperdesk-name', clean); } catch { /* ignore */ }
+    setMyName(clean);
+  };
 
   // ── Autosave ───────────────────────────────────────────
   const save = useCallback(async (force = false) => {
@@ -170,6 +196,7 @@ export default function Editor() {
     if (!paper) return;
     if (firstLoad.current) { firstLoad.current = false; return; }
     if (!state.dirty || conflict) return;
+    if (live.status !== 'unavailable') return; // live editing saves through the server
     setSaveState('unsaved');
     const t = setTimeout(() => save(), 1000);
     return () => clearTimeout(t);
@@ -177,11 +204,12 @@ export default function Editor() {
 
   useEffect(() => {
     const warn = (e) => {
-      if (saveState === 'unsaved' || saveState === 'saving') { e.preventDefault(); e.returnValue = ''; }
+      const pending = live.status === 'unavailable' ? saveState === 'unsaved' || saveState === 'saving' : live.saved === 'saving' || live.status === 'offline';
+      if (pending) { e.preventDefault(); e.returnValue = ''; }
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [saveState]);
+  }, [saveState, live.saved, live.status]);
 
   // ── Paper operations ───────────────────────────────────
   const setPaper = useCallback((fn, key) => dispatch({ type: 'set', fn, key }), []);
@@ -208,6 +236,7 @@ export default function Editor() {
     focus,
     requestFocus,
     reportPages: setPageCount,
+    peerBlocks,
     labels: useMemo(() => (paper ? numberBlocks(paper.blocks) : {}), [paper]),
     setPaper,
     // Text edits pass a key so typing in one field merges into one undo step.
@@ -525,13 +554,20 @@ export default function Editor() {
   }
   if (!paper || !doc) return <div className="center-msg"><Loader2 className="spin" size={26} /><p>Opening document…</p></div>;
 
+  // What the save indicator shows: live editing state, or ordinary saving as a fallback.
+  const shown = live.status === 'unavailable' ? saveState
+    : live.status === 'offline' ? 'offline'
+      : live.status === 'connecting' ? 'connecting'
+        : live.saved === 'saved' ? 'saved' : 'saving';
   const status = {
-    saved: [Cloud, `Saved ${timeAgo(doc.updatedAt)}`],
+    offline: [CloudOff, 'Offline. Reconnecting; your changes will sync'],
+    connecting: [Loader2, 'Connecting…'],
+    saved: [Cloud, live.status === 'live' ? 'Saved' : `Saved ${timeAgo(doc.updatedAt)}`],
     unsaved: [Cloud, 'Unsaved changes'],
     saving: [Loader2, 'Saving…'],
     error: [CloudOff, 'Could not save. Retrying when you edit again'],
     conflict: [AlertTriangle, 'Changed elsewhere'],
-  }[saveState];
+  }[shown];
 
   const menus = [
     {
@@ -625,13 +661,26 @@ export default function Editor() {
               <button className={`icon-btn star ${doc.starred ? 'on' : ''}`} onClick={toggleStar} title={doc.starred ? 'Unstar' : 'Star'}>
                 <Star size={16} fill={doc.starred ? 'currentColor' : 'none'} />
               </button>
-              <span className={`save-state ${saveState}`} title={status[1]}>
-                <StatusIcon size={14} className={saveState === 'saving' ? 'spin' : ''} /> <span className="save-text">{status[1]}</span>
+              <span className={`save-state ${shown}`} title={status[1]}>
+                <StatusIcon size={14} className={shown === 'saving' || shown === 'connecting' ? 'spin' : ''} /> <span className="save-text">{status[1]}</span>
               </span>
             </div>
             <MenuBar menus={menus} />
           </div>
           <div className="top-actions">
+            {live.status === 'live' && (
+              <div className="peers" title={live.peers.length ? `Also here: ${live.peers.map((x) => x.name).join(', ')}` : 'Only you are editing right now'}>
+                {live.peers.slice(0, 5).map((pr) => (
+                  <span key={pr.cid} className="peer-dot" style={{ background: pr.color }} title={`${pr.name}${pr.block ? ' (editing)' : ''}`}>
+                    {pr.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()}
+                  </span>
+                ))}
+                {live.peers.length > 5 && <span className="peer-dot more">+{live.peers.length - 5}</span>}
+                <button className="peer-me" onClick={() => setDialog({ type: 'myName' })} title="Change the name co-authors see">
+                  <span className="peer-dot" style={{ background: colorFor(myName || '?') }}>{(myName || '?').slice(0, 1).toUpperCase()}</span>
+                </button>
+              </div>
+            )}
             <ThemeButton theme={theme} toggle={toggleTheme} />
             <button className="btn primary share" onClick={share}><Share2 size={15} /> Share</button>
           </div>
@@ -735,6 +784,16 @@ export default function Editor() {
           onClose={() => setDialog(null)}
           onRestored={(d) => { revRef.current = d.rev; firstLoad.current = true; dispatch({ type: 'load', paper: d.paper }); setDoc(d); setDialog(null); toast('Version restored', 'success'); }}
           flush={flush}
+        />
+      )}
+      {((live.status === 'live' && !myName && live.peers.length > 0) || dialog?.type === 'myName') && (
+        <PromptModal
+          title="What's your name?"
+          label="Shown to co-authors editing this paper with you"
+          initial={myName}
+          confirm="Continue"
+          onClose={() => { if (!myName) saveName('Co-author'); setDialog(null); }}
+          onSubmit={(n) => { saveName(n || 'Co-author'); setDialog(null); }}
         />
       )}
       {checkOpen && <CheckPanel paper={paper} setPaper={setPaper} labels={ed.labels} pageCount={pageCount} onGo={goTo} onClose={() => setCheckOpen(false)} />}
