@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import { ImagePlus, Rows3, Columns3, Trash2, Upload, Minus, Plus } from 'lucide-react';
 import Editable from './Editable.jsx';
-import BlockMenu from './BlockMenu.jsx';
 import { useEditor, useFocusFor } from './EditorContext.js';
 import { splitAtCaret, caretAtStart } from '../lib/html.js';
 import { api } from '../lib/api.js';
@@ -150,7 +149,10 @@ function Equation({ block }) {
             }}
             rows={Math.min(6, Math.max(2, (block.latex || '').split('\n').length + 1))}
           />
-          <div className="eq-hint">LaTeX math. Use \\ to break a long equation over two lines. Ctrl+Enter to finish.</div>
+          <div className="eq-hint">
+            LaTeX math. Use \\ to break a long equation over two lines. Ctrl+Enter to finish.
+            <button className="tb-btn danger eq-del" onMouseDown={(e) => e.preventDefault()} onClick={() => ed.remove(block.id)}><Trash2 size={13} /> Delete</button>
+          </div>
         </div>
       )}
     </div>
@@ -220,6 +222,7 @@ function Figure({ block }) {
             <input type="checkbox" checked={!!block.wide} onChange={(e) => ed.update(block.id, { wide: e.target.checked })} /> Both columns
           </label>
           <button className="tb-btn" onClick={() => fileRef.current?.click()}><Upload size={14} /> {block.src ? 'Replace' : 'Upload'}</button>
+          <button className="tb-btn danger" title="Delete figure (or press Delete)" onClick={() => ed.remove(block.id)}><Trash2 size={14} /> Delete</button>
         </div>
       )}
     </figure>
@@ -293,6 +296,7 @@ function TableBlock({ block }) {
           <button className="tb-btn" onClick={delCol} disabled={cols < 2}><Minus size={13} /><Columns3 size={14} /> Column</button>
           <label className="tb-check"><input type="checkbox" checked={block.header !== false} onChange={(e) => ed.update(block.id, { header: e.target.checked })} /> Header row</label>
           <label className="tb-check" title="In the IEEE layout, stretch across both columns"><input type="checkbox" checked={!!block.wide} onChange={(e) => ed.update(block.id, { wide: e.target.checked })} /> Both columns</label>
+          <button className="tb-btn danger" title="Delete table" onClick={() => ed.remove(block.id)}><Trash2 size={14} /> Delete table</button>
         </div>
       )}
     </div>
@@ -319,7 +323,6 @@ export default function Block({ block, index, total }) {
       className={`block b-${block.type} ${ed.active === block.id ? 'is-active' : ''} ${wide ? 'span-all' : ''}`}
       data-block={block.id}
     >
-      <BlockMenu block={block} index={index} total={total} />
       <C block={block} />
     </div>
   );

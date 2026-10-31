@@ -370,12 +370,33 @@ export default function Editor() {
     setDoc((d) => ({ ...d, starred: s }));
     await api.starDoc(id, s);
   };
+  // Latest values for the window key handler below, which is registered once.
+  const activeRef = useRef(null);
+  const removeRef = useRef(null);
+  const moveRef = useRef(null);
+  activeRef.current = activeBlock || null;
+  removeRef.current = ed.remove;
+  moveRef.current = ed.move;
   const insertBlock = (kind) => ed.insertAfter(active && paper.blocks.some((b) => b.id === active) ? active : null, kind);
 
   // ── Keyboard shortcuts ─────────────────────────────────
   useEffect(() => {
     const onKey = (e) => {
       const mod = e.ctrlKey || e.metaKey;
+      const inField = e.target.isContentEditable || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT';
+      const sel = activeRef.current;
+      // A selected figure, table or equation: Delete or Backspace removes it, as in Google Docs.
+      if (!mod && !inField && (e.key === 'Delete' || e.key === 'Backspace') && sel && ['figure', 'table', 'equation'].includes(sel.type)) {
+        e.preventDefault();
+        removeRef.current(sel.id);
+        return;
+      }
+      // Alt+Shift+Up/Down moves the current block.
+      if (e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && sel) {
+        e.preventDefault();
+        moveRef.current(sel.id, e.key === 'ArrowUp' ? -1 : 1);
+        return;
+      }
       if (!mod) return;
       const inTextarea = e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT';
       const k = e.key.toLowerCase();
@@ -437,6 +458,11 @@ export default function Editor() {
         '-',
         { label: 'Find and replace', keys: 'Ctrl+H', run: () => setDialog({ type: 'find' }) },
         { label: 'Save now', keys: 'Ctrl+S', run: () => save() },
+        '-',
+        { label: 'Move block up', keys: 'Alt+Shift+↑', disabled: !activeBlock, run: () => ed.move(active, -1) },
+        { label: 'Move block down', keys: 'Alt+Shift+↓', disabled: !activeBlock, run: () => ed.move(active, 1) },
+        { label: 'Duplicate block', disabled: !activeBlock, run: () => ed.duplicate(active) },
+        { label: 'Delete block', disabled: !activeBlock, danger: true, run: () => ed.remove(active) },
       ],
     },
     {

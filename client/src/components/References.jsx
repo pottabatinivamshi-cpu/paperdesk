@@ -1,4 +1,4 @@
-import { Plus, X, ChevronUp, ChevronDown } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import Editable from './Editable.jsx';
 import { useEditor, useFocusFor } from './EditorContext.js';
 import { uid } from '../lib/paper.js';
@@ -6,7 +6,7 @@ import { splitAtCaret, caretAtStart } from '../lib/html.js';
 
 // One reference line. Enter splits it at the cursor like Google Docs (the rest moves to a new
 // reference below and the cursor follows); Backspace at the start joins it to the one above.
-function RefLine({ r, i, count, set, move }) {
+function RefLine({ r, i, set }) {
   const ed = useEditor();
   const focus = useFocusFor(r.id);
   return (
@@ -49,11 +49,6 @@ function RefLine({ r, i, count, set, move }) {
           }
         }}
       />
-      <span className="ref-tools no-print" contentEditable={false}>
-        <button title="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ChevronUp size={13} /></button>
-        <button title="Move down" disabled={i === count - 1} onClick={() => move(i, 1)}><ChevronDown size={13} /></button>
-        <button title="Remove reference" onClick={() => set((x) => x.filter((y) => y.id !== r.id))}><X size={13} /></button>
-      </span>
     </li>
   );
 }
@@ -84,24 +79,18 @@ export default function References({ from = 0, to, first = true, last = true }) 
   const refs = ed.paper.references || [];
   const end = to ?? refs.length;
   const set = (fn) => ed.setPaper((x) => ({ ...x, references: fn(x.references || []) }));
-  const move = (i, d) => set((r) => {
-    const n = [...r];
-    const [x] = n.splice(i, 1);
-    n.splice(i + d, 0, x);
-    return n;
-  });
 
   return (
     <div className="references">
       {first && <h2 className="blk-heading section unnumbered">References</h2>}
       <ol className="ref-list">
-        {refs.slice(from, end).map((r, k) => <RefLine key={r.id} r={r} i={from + k} count={refs.length} set={set} move={move} />)}
+        {refs.slice(from, end).map((r, k) => <RefLine key={r.id} r={r} i={from + k} set={set} />)}
       </ol>
-      {last && <>
+      {last && refs.length === 0 && <>
       <button className="add-ref no-print" onClick={() => set((x) => [...x, { id: uid(), text: '' }])}>
         <Plus size={15} /> Add reference
       </button>
-      <p className="ref-hint no-print">Cite in the text as [1], [2]. Moving a reference changes its number, so check the citations after reordering.</p>
+      <p className="ref-hint no-print">Cite in the text as [1], [2]. Press Enter at the end of a reference to add the next one.</p>
       </>}
     </div>
   );

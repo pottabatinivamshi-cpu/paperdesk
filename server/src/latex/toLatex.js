@@ -84,8 +84,14 @@ function table(b, ctx) {
   const wide = !!b.wide;
   const env = wide ? 'table*' : 'table';
   const avail = wide ? '\\textwidth' : '\\columnwidth';
-  const w = (0.96 / cols).toFixed(3);
-  const spec = '|' + Array.from({ length: cols }, () => `>{\\raggedright\\arraybackslash}p{${w}${avail}}`).join('|') + '|';
+  // Share the width that is really left after cell padding and rules (the old 0.96/cols
+  // ignored both, so tables ran into the next column). Columns with more text get more room.
+  const textLen = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&[a-z#0-9]+;/gi, 'x').length;
+  const lens = Array.from({ length: cols }, (_, c) => Math.min(40, Math.max(10, ...rows.map((r) => textLen(r[c])))));
+  const sum = lens.reduce((x, y) => x + y, 0);
+  const shares = lens.map((l) => Math.max(1, Math.floor((l / sum) * 1000)));
+  const room = `(${avail}-${2 * cols}\\tabcolsep-${cols + 1}\\arrayrulewidth)`;
+  const spec = '|' + shares.map((sh) => `>{\\raggedright\\arraybackslash}p{\\dimexpr${room}*${sh}/1000\\relax}`).join('|') + '|';
   const lines = rows.map((r, i) => {
     const cells = Array.from({ length: cols }, (_, c) => {
       const t = inline(r[c] || '', ctx);
