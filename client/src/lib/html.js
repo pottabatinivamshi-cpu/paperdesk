@@ -8,15 +8,23 @@ function walk(node) {
   for (const n of node.childNodes) {
     if (n.nodeType === 3) out += esc(n.nodeValue.replace(/ /g, ' '));
     else if (n.nodeType === 1) {
-      const tag = KEEP[n.nodeName];
-      // Browsers style text with spans (e.g. after execCommand); map them back to tags.
+      if (/^(STYLE|SCRIPT|META|TITLE|HEAD|XML)$/.test(n.nodeName) || n.nodeName.includes(':')) continue;
       const st = n.style || {};
-      const bold = n.nodeName === 'SPAN' && (st.fontWeight === 'bold' || Number(st.fontWeight) >= 600);
-      const ital = n.nodeName === 'SPAN' && st.fontStyle === 'italic';
+      let tag = KEEP[n.nodeName];
+      // Google Docs wraps copied text in <b style="font-weight:normal">: not bold.
+      if (tag === 'b' && (st.fontWeight === 'normal' || Number(st.fontWeight) > 0 && Number(st.fontWeight) < 600)) tag = undefined;
+      // Browsers, Word and Google Docs style text with spans; map them back to tags.
+      const span = n.nodeName === 'SPAN';
+      const bold = span && (st.fontWeight === 'bold' || Number(st.fontWeight) >= 600);
+      const ital = span && st.fontStyle === 'italic';
+      const sup = span && st.verticalAlign === 'super';
+      const sub = span && st.verticalAlign === 'sub';
       let inner = walk(n);
-      if (n.nodeName === 'BR' || n.nodeName === 'DIV' || n.nodeName === 'P') inner = inner && ` ${inner}`;
+      if (n.nodeName === 'BR' || n.nodeName === 'DIV' || n.nodeName === 'P' || n.nodeName === 'LI') inner = inner && ` ${inner}`;
       if (bold) inner = `<b>${inner}</b>`;
       if (ital) inner = `<i>${inner}</i>`;
+      if (sup) inner = `<sup>${inner}</sup>`;
+      if (sub) inner = `<sub>${inner}</sub>`;
       out += tag && inner ? `<${tag}>${inner}</${tag}>` : inner;
     }
   }

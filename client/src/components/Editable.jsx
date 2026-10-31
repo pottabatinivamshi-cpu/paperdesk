@@ -50,8 +50,12 @@ export default function Editable({
       onInput={() => onChange?.(clean(plain ? ref.current.textContent : ref.current.innerHTML))}
       onPaste={(e) => {
         e.preventDefault();
-        const text = e.clipboardData.getData('text/plain').replace(/\s*\n\s*/g, ' ');
-        document.execCommand('insertText', false, text);
+        // Keep bold, italic, sub and superscript from Word or Google Docs in rich fields;
+        // anything bigger (headings, lists, tables, images) is handled by PasteDrop first.
+        const html = !plain && e.clipboardData.getData('text/html');
+        const rich = html ? sanitize(html).replace(/\s+/g, ' ').trim() : '';
+        if (rich && /<(b|i|sub|sup|u)>/.test(rich)) document.execCommand('insertHTML', false, rich);
+        else document.execCommand('insertText', false, e.clipboardData.getData('text/plain').replace(/\s*\n\s*/g, ' '));
       }}
       onKeyDown={(e) => {
         if (plain && e.key === 'Enter') e.preventDefault();

@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import { randomUUID } from 'crypto';
+import net from 'net';
+import dns from 'dns/promises';
 import { createJsonStore } from './storage/jsonStore.js';
 import { createMongoStore } from './storage/mongoStore.js';
 import { blankPaper, summary, wordCount } from './paper.js';
@@ -198,6 +200,52 @@ app.post('/api/docs/:id/revisions/:rid/restore', wrap(async (req, res) => {
 }));
 
 // ── Uploads ──────────────────────────────────────────────
+// Copy an image from the web into our own storage (images inside text pasted from Google
+// Docs or a web page point at someone else's server). Only public http(s) addresses are
+// fetched, so a pasted link can't make the server reach into a private network.
+const isPrivateIp = (ip) => {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const v = ip.toLowerCase();
+  return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80') || v.startsWith('::ffff:') && isPrivateIp(v.slice(7));
+};
+const IMAGE_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+
+app.post('/api/uploads/from-url', wrap(async (req, res) => {
+  let url;
+  try { url = new URL(String(req.body?.url || '')); } catch { return res.status(400).json({ error: 'Not a valid address.' }); }
+  if (!/^https?:$/.test(url.protocol)) return res.status(400).json({ error: 'Only web images can be copied.' });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    // Follow up to 4 redirects by hand, checking every hop's address.
+    let r;
+    for (let hop = 0; hop < 5; hop++) {
+      const { address } = await dns.lookup(url.hostname).catch(() => ({}));
+      if (!address || isPrivateIp(address)) return res.status(400).json({ error: 'That address is not allowed.' });
+      r = await fetch(url, { signal: ctrl.signal, redirect: 'manual', headers: { 'User-Agent': 'PaperDesk/1.0' } });
+      const loc = r.status >= 300 && r.status < 400 && r.headers.get('location');
+      if (!loc) break;
+      url = new URL(loc, url);
+      if (!/^https?:$/.test(url.protocol)) return res.status(400).json({ error: 'Only web images can be copied.' });
+    }
+    const type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!r.ok || !IMAGE_EXT[type]) return res.status(400).json({ error: 'That address is not a PNG, JPG, GIF or WebP image.' });
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 15 * 1024 * 1024) return res.status(413).json({ error: 'Image is larger than 15 MB.' });
+    const name = `${randomUUID()}${IMAGE_EXT[type]}`;
+    await files.save(name, buf);
+    log(`🌐 Copied a pasted image from ${url.hostname} (${Math.round(buf.length / 1024)} KB)`);
+    res.json({ url: `/uploads/${name}` });
+  } catch (e) {
+    res.status(502).json({ error: e.name === 'AbortError' ? 'The image took too long to download.' : 'Could not download that image.' });
+  } finally {
+    clearTimeout(timer);
+  }
+}));
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 },

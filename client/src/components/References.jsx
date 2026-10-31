@@ -10,7 +10,7 @@ function RefLine({ r, i, set }) {
   const ed = useEditor();
   const focus = useFocusFor(r.id);
   return (
-    <li>
+    <li data-ref={r.id}>
       <span className="ref-num" contentEditable={false}>[{i + 1}]</span>
       <Editable
         className="ref-text"

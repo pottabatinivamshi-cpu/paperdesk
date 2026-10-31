@@ -16,6 +16,7 @@ import { api } from '../lib/api.js';
 import { useTheme } from '../lib/theme.js';
 import CitePicker from '../components/CitePicker.jsx';
 import CheckPanel from '../components/CheckPanel.jsx';
+import PasteDrop from '../components/PasteDrop.jsx';
 import { withCitationsKept, sortByFirstCitation } from '../lib/cite.js';
 import { newBlock, convertBlock, numberBlocks, paperWords, uid, blankPaper, timeAgo } from '../lib/paper.js';
 
@@ -226,6 +227,54 @@ export default function Editor() {
       const f = focusPartFor(nb, false);
       if (f) requestFocus(f);
       return nb;
+    },
+    // Put several blocks after bid (or at the end) and move the caret to the last one.
+    insertBlocksAfter(bid, nbs) {
+      if (!nbs.length) return;
+      mapBlocks((bs) => {
+        const i = bid ? bs.findIndex((b) => b.id === bid) : bs.length - 1;
+        const n = [...bs];
+        n.splice((i < 0 ? bs.length - 1 : i) + 1, 0, ...nbs);
+        return n;
+      });
+      const last = nbs[nbs.length - 1];
+      const f = focusPartFor(last, true);
+      if (f) requestFocus(f);
+      else { document.activeElement?.blur?.(); setActive(last.id); }
+    },
+    // Pasted blocks go in at the caret of paragraph bid: the text before the caret joins the
+    // first pasted paragraph, the text after it joins the last one, as in Google Docs.
+    pasteBlocks(bid, nbs, before, after) {
+      const list = nbs.map((b) => ({ ...b }));
+      let head = before || '';
+      if (list[0]?.type === 'paragraph') head += list.shift().html;
+      const last = list[list.length - 1];
+      let focus = null;
+      if (last?.type === 'paragraph') {
+        focus = { id: last.id, part: 'main', atEnd: true, offset: textLength(last.html) };
+        last.html += after || '';
+      } else if (!list.length) {
+        focus = { id: bid, part: 'main', atEnd: true, offset: textLength(head) };
+        head += after || '';
+      } else if (textOf(after || '').trim()) {
+        const tail = { id: uid(), type: 'paragraph', html: after };
+        list.push(tail);
+        focus = { id: tail.id, part: 'main', atEnd: false, offset: 0 };
+      }
+      const keepHead = !!textOf(head).trim() || !list.length;
+      mapBlocks((bs) => bs.flatMap((b) => (b.id === bid ? [...(keepHead ? [{ ...b, html: head }] : []), ...list] : [b])));
+      const f = focus || focusPartFor(list[list.length - 1], true);
+      if (f) requestFocus(f);
+      else { document.activeElement?.blur?.(); setActive(list[list.length - 1].id); }
+    },
+    // Several pasted lines into reference rid: one reference per line.
+    pasteReferences(rid, lines, before, after) {
+      const made = lines.map((t, k) => ({ id: k === 0 ? rid : uid(), text: t }));
+      made[0].text = (before || '') + made[0].text;
+      const lastText = made[made.length - 1].text;
+      made[made.length - 1].text += after || '';
+      setPaper((p) => ({ ...p, references: p.references.flatMap((r) => (r.id === rid ? made : [r])) }));
+      requestFocus({ id: made[made.length - 1].id, part: 'main', atEnd: true, offset: textLength(lastText) });
     },
     split(bid, before, after) {
       const nb = { id: uid(), type: 'paragraph', html: after };
@@ -694,6 +743,7 @@ export default function Editor() {
       {dialog?.type === 'keys' && <Shortcuts onClose={() => setDialog(null)} />}
       {dialog?.type === 'compileError' && <CompileError error={dialog.error} log={dialog.log} onZip={downloadZip} onClose={() => setDialog(null)} />}
       <CitePicker />
+      <PasteDrop toast={toast} />
     </EditorContext.Provider>
   );
 }

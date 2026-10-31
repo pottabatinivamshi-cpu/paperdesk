@@ -30,6 +30,7 @@ export const api = {
   restore: (id, rid) => request('POST', `/api/docs/${id}/revisions/${rid}/restore`),
   logout: () => request('POST', '/api/logout'),
   latexSource: (id) => request('GET', `/api/docs/${id}/latex/source`),
+  uploadFromUrl: (url) => request('POST', '/api/uploads/from-url', { url }).then((d) => d.url),
   async upload(file) {
     const fd = new FormData();
     fd.append('file', file);
