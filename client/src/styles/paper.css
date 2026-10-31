@@ -255,6 +255,8 @@
   .ieee-pages { display: block; }
   .page.ieee { break-after: page; page-break-after: always; }
   .page.ieee:last-child { break-after: auto; page-break-after: auto; }
+  .page.ieee:has(+ .page.pool) { break-after: auto; page-break-after: auto; }
+  .page.ieee.pool { display: none !important; }
   .blk-table td.cur { box-shadow: none; }
   .blk-equation .eq-row:hover { background: none; }
   .editable:empty::before { content: none; }

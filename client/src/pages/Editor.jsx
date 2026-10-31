@@ -336,10 +336,26 @@ export default function Editor() {
       setDialog({ type: 'compileError', error: e.message });
     }
   };
+  // Print only once the IEEE pages are fully laid out: no measuring pass in progress, every
+  // image loaded, and the page count steady for a moment. Printing a half-built layout is
+  // what produced broken PDFs.
   const printIeee = () => {
     setView('ieee');
     setActive(null);
-    setTimeout(() => window.print(), 350);
+    document.activeElement?.blur?.();
+    const started = Date.now();
+    let last = '';
+    let steady = 0;
+    const check = () => {
+      const pages = document.querySelectorAll('.ieee-pages .page.ieee:not(.pool)');
+      const busy = document.querySelector('.page.measuring, .page.pool') || [...document.querySelectorAll('.ieee-pages img')].some((im) => !im.complete);
+      const sig = `${pages.length}:${document.querySelectorAll('.ieee-pages .piece').length}`;
+      steady = !busy && pages.length && sig === last ? steady + 1 : 0;
+      last = sig;
+      if (steady >= 3 || Date.now() - started > 8000) window.print();
+      else setTimeout(check, 150);
+    };
+    setTimeout(check, 200);
   };
   const share = async () => {
     try {
