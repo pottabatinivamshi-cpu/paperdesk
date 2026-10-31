@@ -267,7 +267,7 @@ export default function IeeePages() {
 
   // Re-measure shortly after typing stops, and when images or fonts finish loading.
   useEffect(() => {
-    const t = setTimeout(() => setTick((n) => n + 1), 300);
+    const t = setTimeout(() => setTick((n) => n + 1), 150);
     return () => clearTimeout(t);
   }, [paper]);
   useEffect(() => {
@@ -279,11 +279,18 @@ export default function IeeePages() {
     return () => root.removeEventListener('load', onLoad, true);
   }, []);
 
-  // Every item must appear in the current layout, or we lay everything out once to measure it.
+  // Pieces still valid for the current paper (a block may have been deleted, or switched to
+  // or from both-columns), and the items that have no place yet. Those new items are drawn in
+  // an invisible pool at their real width to be measured, while the pages stay as they are,
+  // so adding a block never redraws everything and the cursor stays put.
+  const okWide = (k) => byKey.get(k)?.wide === true;
+  const okCol = (k) => byKey.has(k) && !byKey.get(k).wide;
   const placed = new Set();
-  pages?.forEach((p) => { p.wides.forEach((k) => placed.add(k)); p.cols.forEach((c) => c.forEach((pc) => (pc.s === undefined || pc.s === 0) && placed.add(pc.key))); });
-  const stale = pages && pages.some((p) => p.wides.some((k) => !byKey.get(k)?.wide) || p.cols.some((c) => c.some((pc) => !byKey.has(pc.key) || byKey.get(pc.key).wide)));
-  const valid = pages && !stale && items.every((it) => placed.has(it.key));
+  pages?.forEach((p) => {
+    p.wides.forEach((k) => okWide(k) && placed.add(k));
+    p.cols.forEach((c) => c.forEach((pc) => okCol(pc.key) && (pc.s === undefined || pc.s === 0) && placed.add(pc.key)));
+  });
+  const pool = pages ? items.filter((it) => !placed.has(it.key)) : [];
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -301,12 +308,15 @@ export default function IeeePages() {
     setPages(next);
   }, [tick, itemsKey, pages, frontH]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Put the caret back after blocks move between columns, unless a block has just asked for
+  // focus itself (Enter made a new paragraph or reference): that request wins.
   useLayoutEffect(() => {
     if (caretRef.current) {
-      restoreCaret(caretRef.current);
+      const asked = ed.focus && Date.now() - (ed.focus.n || 0) < 1500;
+      if (!asked) restoreCaret(caretRef.current);
       caretRef.current = null;
     }
-  }, [pages]);
+  }, [pages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const total = paper.blocks.length;
   const front = (
@@ -316,7 +326,7 @@ export default function IeeePages() {
     </div>
   );
 
-  if (!valid) {
+  if (!pages) {
     // Measuring layout: every item drawn whole at its real width.
     return (
       <div className="ieee-pages" ref={rootRef}>
@@ -337,21 +347,29 @@ export default function IeeePages() {
         <article className="page ieee" key={pi}>
           {pi === 0 && front}
           <div className="ieee-body" style={{ height: `${pi === 0 ? BODY_H - frontH : BODY_H}px` }}>
-            {pg.wides.length > 0 && (
+            {pg.wides.some(okWide) && (
               <div className="wide-band">
-                {pg.wides.map((k) => <Piece key={k} it={byKey.get(k)} piece={{ key: k }} total={total} />)}
+                {pg.wides.filter(okWide).map((k) => <Piece key={k} it={byKey.get(k)} piece={{ key: k }} total={total} />)}
               </div>
             )}
             <div className="cols">
               {pg.cols.map((list, ci) => (
                 <div className="col" key={ci}>
-                  {list.map((pc) => <Piece key={`${pc.key}@${pc.s || 0}`} it={byKey.get(pc.key)} piece={pc} total={total} />)}
+                  {list.filter((pc) => okCol(pc.key)).map((pc) => <Piece key={`${pc.key}@${pc.s || 0}`} it={byKey.get(pc.key)} piece={pc} total={total} />)}
                 </div>
               ))}
             </div>
           </div>
         </article>
       ))}
+      {pool.length > 0 && (
+        <article className="page ieee pool" inert="" aria-hidden="true">
+          <div className="ieee-body">
+            <div className="wide-band">{pool.filter((it) => it.wide).map((it) => <Piece key={it.key} it={it} piece={{ key: it.key }} total={total} />)}</div>
+            <div className="cols"><div className="col">{pool.filter((it) => !it.wide).map((it) => <Piece key={it.key} it={it} piece={{ key: it.key }} total={total} />)}</div></div>
+          </div>
+        </article>
+      )}
     </div>
   );
 }

@@ -183,6 +183,9 @@
 .ieee .piece { display: flow-root; } /* stops the offset below from collapsing outward */
 .ieee .piece.split { overflow-x: visible; overflow-y: clip; }
 .ieee .piece.cont .block-gutter { display: none; }
+/* Off-screen copy used only to measure new blocks before they get a place on the pages. */
+.ieee-pages { position: relative; }
+.page.ieee.pool { position: absolute; left: -12000px; top: 0; height: auto; visibility: hidden; pointer-events: none; }
 .ieee .flow-item.span-all .block { margin: 0 0 8pt; }
 .ieee .front-abstract p { margin: 0 0 8pt; font-size: 9pt; font-weight: 700; line-height: 1.2; text-indent: 1em; }
 .ieee .run-label { font-style: italic; }

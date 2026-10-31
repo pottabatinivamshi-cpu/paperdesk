@@ -77,6 +77,27 @@ export function placeCaret(el, atEnd = true) {
   sel.addRange(range);
 }
 
+// Caret after the given number of visible characters (falls back to the end).
+export function placeCaretAt(el, offset) {
+  el.focus();
+  let left = offset;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (left <= node.length) {
+      const r = document.createRange();
+      r.setStart(node, left);
+      r.collapse(true);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return;
+    }
+    left -= node.length;
+  }
+  placeCaret(el, true);
+}
+
 // Find/replace on visible text only, never inside tags.
 export function replaceInHtml(html, find, repl, matchCase) {
   if (!find) return { html, count: 0 };

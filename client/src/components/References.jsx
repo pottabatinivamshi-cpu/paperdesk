@@ -1,7 +1,62 @@
 import { Plus, X, ChevronUp, ChevronDown } from 'lucide-react';
 import Editable from './Editable.jsx';
-import { useEditor } from './EditorContext.js';
+import { useEditor, useFocusFor } from './EditorContext.js';
 import { uid } from '../lib/paper.js';
+import { splitAtCaret, caretAtStart } from '../lib/html.js';
+
+// One reference line. Enter splits it at the cursor like Google Docs (the rest moves to a new
+// reference below and the cursor follows); Backspace at the start joins it to the one above.
+function RefLine({ r, i, count, set, move }) {
+  const ed = useEditor();
+  const focus = useFocusFor(r.id);
+  return (
+    <li>
+      <span className="ref-num" contentEditable={false}>[{i + 1}]</span>
+      <Editable
+        className="ref-text"
+        value={r.text}
+        focusRequest={focus}
+        placeholder="A. Author, “Title,” Journal, vol. 1, pp. 1–10, 2024."
+        onChange={(text) => ed.setPaper((x) => ({ ...x, references: x.references.map((y) => (y.id === r.id ? { ...y, text } : y)) }), `r:${r.id}`)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            const parts = splitAtCaret(e.currentTarget) || [r.text, ''];
+            const id = uid();
+            set((x) => {
+              const n = x.map((y) => (y.id === r.id ? { ...y, text: parts[0] } : y));
+              n.splice(n.findIndex((y) => y.id === r.id) + 1, 0, { id, text: parts[1] });
+              return n;
+            });
+            ed.requestFocus({ id, part: 'main', atEnd: false });
+          } else if (e.key === 'Enter') {
+            e.preventDefault(); // references are one entry each; no line breaks inside
+          } else if (e.key === 'Backspace' && i > 0 && caretAtStart(e.currentTarget) && window.getSelection()?.isCollapsed) {
+            e.preventDefault();
+            const prevId = (ed.paper.references || [])[i - 1]?.id;
+            set((x) => {
+              const k = x.findIndex((y) => y.id === r.id);
+              if (k < 1) return x;
+              const n = [...x];
+              n[k - 1] = { ...n[k - 1], text: (n[k - 1].text || '') + (n[k].text || '') };
+              n.splice(k, 1);
+              return n;
+            });
+            const prevText = (ed.paper.references || [])[i - 1]?.text || '';
+            const d = document.createElement('div');
+            d.innerHTML = prevText;
+            if (prevId) ed.requestFocus({ id: prevId, part: 'main', atEnd: true, offset: d.textContent.length });
+          }
+        }}
+      />
+      <span className="ref-tools no-print" contentEditable={false}>
+        <button title="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ChevronUp size={13} /></button>
+        <button title="Move down" disabled={i === count - 1} onClick={() => move(i, 1)}><ChevronDown size={13} /></button>
+        <button title="Remove reference" onClick={() => set((x) => x.filter((y) => y.id !== r.id))}><X size={13} /></button>
+      </span>
+    </li>
+  );
+}
 
 export function Acknowledgment() {
   const ed = useEditor();
@@ -40,28 +95,7 @@ export default function References({ from = 0, to, first = true, last = true }) 
     <div className="references">
       {first && <h2 className="blk-heading section unnumbered">References</h2>}
       <ol className="ref-list">
-        {refs.slice(from, end).map((r, k) => { const i = from + k; return (
-          <li key={r.id}>
-            <span className="ref-num" contentEditable={false}>[{i + 1}]</span>
-            <Editable
-              className="ref-text"
-              value={r.text}
-              placeholder="A. Author, “Title,” Journal, vol. 1, pp. 1–10, 2024."
-              onChange={(text) => ed.setPaper((x) => ({ ...x, references: x.references.map((y) => (y.id === r.id ? { ...y, text } : y)) }), `r:${r.id}`)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  set((x) => { const n = [...x]; n.splice(i + 1, 0, { id: uid(), text: '' }); return n; });
-                }
-              }}
-            />
-            <span className="ref-tools no-print" contentEditable={false}>
-              <button title="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ChevronUp size={13} /></button>
-              <button title="Move down" disabled={i === refs.length - 1} onClick={() => move(i, 1)}><ChevronDown size={13} /></button>
-              <button title="Remove reference" onClick={() => set((x) => x.filter((y) => y.id !== r.id))}><X size={13} /></button>
-            </span>
-          </li>
-        ); })}
+        {refs.slice(from, end).map((r, k) => <RefLine key={r.id} r={r} i={from + k} count={refs.length} set={set} move={move} />)}
       </ol>
       {last && <>
       <button className="add-ref no-print" onClick={() => set((x) => [...x, { id: uid(), text: '' }])}>

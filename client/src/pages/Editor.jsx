@@ -179,6 +179,8 @@ export default function Editor() {
   // ── Paper operations ───────────────────────────────────
   const setPaper = useCallback((fn, key) => dispatch({ type: 'set', fn, key }), []);
   const requestFocus = (f) => setFocus({ ...f, n: Date.now() });
+  // Visible characters in a piece of block HTML (what a caret offset counts).
+  const textLength = (html) => { const d = document.createElement('div'); d.innerHTML = html || ''; return d.textContent.length; };
   const blocksOf = (p) => p.blocks;
   const mapBlocks = (fn) => setPaper((p) => ({ ...p, blocks: fn(p.blocks) }));
 
@@ -195,6 +197,7 @@ export default function Editor() {
     active,
     setActive,
     focus,
+    requestFocus,
     labels: useMemo(() => (paper ? numberBlocks(paper.blocks) : {}), [paper]),
     setPaper,
     // Text edits pass a key so typing in one field merges into one undo step.
@@ -240,7 +243,9 @@ export default function Editor() {
       }
       if (prev.type === 'paragraph') {
         mapBlocks((x) => x.filter((b) => b.id !== bid).map((b) => (b.id === prev.id ? { ...b, html: (b.html || '') + cur.html } : b)));
-        requestFocus({ id: prev.id, part: 'main', atEnd: true });
+        // Caret goes to the join, as in Google Docs, not to the end of the merged text.
+        const joinAt = textLength(prev.html);
+        requestFocus({ id: prev.id, part: 'main', atEnd: true, offset: joinAt });
         return true;
       }
       return false;

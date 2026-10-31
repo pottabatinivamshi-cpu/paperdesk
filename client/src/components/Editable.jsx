@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { sanitize, textOnly, placeCaret } from '../lib/html.js';
+import { sanitize, textOnly, placeCaret, placeCaretAt } from '../lib/html.js';
 
 /**
  * A contentEditable field bound to a string.
@@ -34,7 +34,9 @@ export default function Editable({
   });
 
   useEffect(() => {
-    if (focusRequest && ref.current) placeCaret(ref.current, focusRequest.atEnd !== false);
+    if (!focusRequest || !ref.current) return;
+    if (focusRequest.offset != null) placeCaretAt(ref.current, focusRequest.offset);
+    else placeCaret(ref.current, focusRequest.atEnd !== false);
   }, [focusRequest]);
 
   return (
