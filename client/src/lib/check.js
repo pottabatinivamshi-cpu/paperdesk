@@ -1,6 +1,5 @@
 import katex from 'katex';
 import { citationsInOrder, firstCitationOrder, sortByFirstCitation, BROKEN } from './cite.js';
-import { replaceInHtml } from './html.js';
 
 // Pre-submission checks. Each issue: { level: 'error' | 'warn' | 'tip', title, detail?,
 // target? (block id, 'title', 'abstract', 'refs', 'ieee'), fix?: paper => paper, fixLabel? }.
@@ -14,16 +13,17 @@ const short = (t, n = 60) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 // Every editable text field: { where, html, target, set(paper, html) }.
 function fields(p) {
   const out = [];
-  out.push({ where: 'Abstract', html: p.abstract, target: 'abstract', set: (q, h) => ({ ...q, abstract: h }) });
+  out.push({ where: 'Abstract', html: p.abstract, target: 'abstract', get: (q) => q.abstract, set: (q, h) => ({ ...q, abstract: h }) });
   const setBlock = (id, fn) => (q) => ({ ...q, blocks: q.blocks.map((b) => (b.id === id ? fn(b) : b)) });
+  const blk = (q, id) => q.blocks.find((b) => b.id === id) || {};
   p.blocks.forEach((b) => {
-    if (b.html != null) out.push({ where: 'Paragraph', html: b.html, target: b.id, set: (q, h) => setBlock(b.id, (x) => ({ ...x, html: h }))(q) });
-    if (b.items) b.items.forEach((it, i) => out.push({ where: 'List item', html: it, target: b.id, set: (q, h) => setBlock(b.id, (x) => ({ ...x, items: x.items.map((y, j) => (j === i ? h : y)) }))(q) }));
-    if (b.caption != null) out.push({ where: b.type === 'table' ? 'Table caption' : 'Figure caption', html: b.caption, target: b.id, set: (q, h) => setBlock(b.id, (x) => ({ ...x, caption: h }))(q) });
-    if (b.rows) b.rows.forEach((r, ri) => r.forEach((c, ci) => out.push({ where: 'Table cell', html: c, target: b.id, set: (q, h) => setBlock(b.id, (x) => ({ ...x, rows: x.rows.map((rr, a) => (a === ri ? rr.map((cc, z) => (z === ci ? h : cc)) : rr)) }))(q) })));
-    if (HEADINGS.includes(b.type)) out.push({ where: 'Heading', html: b.text || '', plain: true, target: b.id, set: (q, h) => setBlock(b.id, (x) => ({ ...x, text: h }))(q) });
+    if (b.html != null) out.push({ where: 'Paragraph', html: b.html, target: b.id, get: (q) => blk(q, b.id).html, set: (q, h) => setBlock(b.id, (x) => ({ ...x, html: h }))(q) });
+    if (b.items) b.items.forEach((it, i) => out.push({ where: 'List item', html: it, target: b.id, get: (q) => (blk(q, b.id).items || [])[i], set: (q, h) => setBlock(b.id, (x) => ({ ...x, items: x.items.map((y, j) => (j === i ? h : y)) }))(q) }));
+    if (b.caption != null) out.push({ where: b.type === 'table' ? 'Table caption' : 'Figure caption', html: b.caption, target: b.id, get: (q) => blk(q, b.id).caption, set: (q, h) => setBlock(b.id, (x) => ({ ...x, caption: h }))(q) });
+    if (b.rows) b.rows.forEach((r, ri) => r.forEach((c, ci) => out.push({ where: 'Table cell', html: c, target: b.id, get: (q) => ((blk(q, b.id).rows || [])[ri] || [])[ci], set: (q, h) => setBlock(b.id, (x) => ({ ...x, rows: x.rows.map((rr, a) => (a === ri ? rr.map((cc, z) => (z === ci ? h : cc)) : rr)) }))(q) })));
+    if (HEADINGS.includes(b.type)) out.push({ where: 'Heading', html: b.text || '', plain: true, target: b.id, get: (q) => blk(q, b.id).text || '', set: (q, h) => setBlock(b.id, (x) => ({ ...x, text: h }))(q) });
   });
-  if (p.acknowledgment) out.push({ where: 'Acknowledgment', html: p.acknowledgment, target: 'ack', set: (q, h) => ({ ...q, acknowledgment: h }) });
+  if (p.acknowledgment) out.push({ where: 'Acknowledgment', html: p.acknowledgment, target: 'ack', get: (q) => q.acknowledgment, set: (q, h) => ({ ...q, acknowledgment: h }) });
   return out;
 }
 
@@ -52,14 +52,19 @@ export function checkPaper(p, { labels = {}, pageCount = null } = {}) {
       const word = rep[0].split(/\s+/)[0];
       add({
         level: 'warn', title: `Repeated word: “${rep[0]}”`, detail: `${f.where}: …${short(t.slice(Math.max(0, rep.index - 30), rep.index + rep[0].length + 30), 80)}…`, target: f.target,
-        fixLabel: `Change to “${word}”`, fix: (q) => f.set(q, f.plain ? f.html.replace(rep[0], word) : replaceInHtml(f.html, rep[0], word, true).html),
+        // Match the words whatever space sits between them (pasted text often has &nbsp;).
+        fixLabel: `Change to “${word}”`, fix: (q) => {
+          const re = new RegExp(`\\b(${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?:\\s|&nbsp;|\u00a0)+\\1\\b`, 'i');
+          const cur = f.get(q) ?? '';
+          return f.set(q, f.plain ? cur.replace(re, '$1') : rewrite(cur, (t) => t.replace(re, '$1')));
+        },
       });
     }
     const dbl = / {2,}\S/.test(t.trim()) || /\S\s+[,;:](?=\s|$)/.test(t) || /[a-z)]\s+\.(?=\s|$)/.test(t);
     if (dbl) {
       add({
         level: 'tip', title: 'Extra spaces', detail: `${f.where}: double spaces or a space before punctuation.`, target: f.target,
-        fixLabel: 'Tidy spaces', fix: (q) => f.set(q, rewrite(f.html, (s) => s.replace(/ {2,}/g, ' ').replace(/(\S)\s+([,;:])(?=\s|$)/g, '$1$2').replace(/([a-z)])\s+\.(?=\s|$)/g, '$1.'))),
+        fixLabel: 'Tidy spaces', fix: (q) => f.set(q, rewrite(f.get(q) ?? '', (s) => s.replace(/(?:&nbsp;|\u00a0| ){2,}/g, ' ').replace(/(\S)\s+([,;:])(?=\s|$)/g, '$1$2').replace(/([a-z)])\s+\.(?=\s|$)/g, '$1.'))),
       });
     }
   }
