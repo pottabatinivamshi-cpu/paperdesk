@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="535" viewBox="0 0 1120 535" role="img" aria-labelledby="title desc">
+<title id="title">PaperDesk — Write freely. Publish precisely.</title><desc id="desc">Illustration of the same fictional research paper moving from a single-column draft to a two-column IEEE layout.</desc>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f8faff"/><stop offset="1" stop-color="#eaf0fc"/></linearGradient><filter id="shadow" x="-30%" y="-30%" width="160%" height="180%"><feGaussianBlur stdDeviation="11"/></filter></defs>
+<rect x="1" y="1" width="1118" height="533" rx="26" fill="url(#bg)" stroke="#d8e0ef" stroke-width="2"/>
+<g font-family="-apple-system,BlinkMacSystemFont,Helvetica Neue,Arial,sans-serif">
+<g transform="translate(472 29)"><rect width="34" height="34" rx="10" fill="#2f5bd3"/><path d="M10 7h10l5 5v15H10zm10 0v6h5m-11 4h7m-7 5h7" stroke="#fff" stroke-width="1.7" fill="none" stroke-linejoin="round" stroke-linecap="round"/><text x="45" y="24" font-weight="700" font-size="20" fill="#172136">PaperDesk</text></g>
+<text x="560" y="130" text-anchor="middle" fill="#172136" font-size="60" font-weight="700" letter-spacing="-3">Write freely. Publish precisely.</text>
+<text x="560" y="175" text-anchor="middle" fill="#54637c" font-size="22">One research paper. Two editable layouts. IEEEtran export.</text>
+<g transform="translate(137 214)">
+<rect x="-23" y="6" width="391" height="277" rx="17" fill="#111827" opacity=".13" filter="url(#shadow)"/>
+<rect width="345" height="274" rx="17" fill="#e1e9fa" stroke="#c5d3ee"/>
+<rect x="0" y="0" width="345" height="45" rx="17" fill="#e1e9fa"/>
+<text x="22" y="28" font-size="15" font-weight="700" fill="#172136">Edit mode</text><path d="M0 45h345" stroke="#c5d3ee"/>
+<rect x="23" y="60" width="299" height="196" rx="5" fill="#fff" stroke="#d5dbe4"/>
+<text x="40" y="83" font-family="Georgia,serif" font-size="14" font-weight="700" fill="#202838">A Study of Urban Mobility</text>
+<text x="40" y="101" font-size="9" fill="#6a7180">Research team · Example paper</text>
+<text x="40" y="122" font-weight="700" font-size="10" fill="#2e3a50">Abstract</text>
+<rect x="40" y="132" width="256" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="139" width="256" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="146" width="223" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="153" width="166" height="2.4" rx="1.2" fill="#b9bec6"/>
+<text x="40" y="173" font-weight="700" font-size="10" fill="#2e3a50">1. Introduction</text>
+<rect x="40" y="182" width="256" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="190" width="256" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="198" width="223" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="206" width="256" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="214" width="256" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="222" width="256" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="230" width="166" height="2.4" rx="1.2" fill="#b9bec6"/>
+</g>
+<g transform="translate(560 350)" stroke="#2f5bd3" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<circle r="33" fill="#e1e9fa" stroke="#c5d3ee"/><path d="M-13-5h26m-6-6 6 6-6 6m6 7h-26m6-6-6 6 6 6"/>
+</g>
+<g transform="translate(638 214)">
+<rect x="-10" y="6" width="365" height="277" rx="17" fill="#111827" opacity=".13" filter="url(#shadow)"/>
+<rect width="345" height="274" rx="17" fill="#e1e9fa" stroke="#c5d3ee"/>
+<text x="22" y="28" font-size="15" font-weight="700" fill="#172136">IEEE view</text><path d="M0 45h345" stroke="#c5d3ee"/>
+<rect x="23" y="60" width="299" height="196" rx="5" fill="#fff" stroke="#d5dbe4"/>
+<text x="172.5" y="84" text-anchor="middle" font-family="Georgia,serif" font-size="14" font-weight="700" fill="#202838">A Study of Urban Mobility</text>
+<text x="172.5" y="100" text-anchor="middle" font-family="Georgia,serif" font-size="9" fill="#6a7180">Research team · Example paper</text>
+<text x="40" y="120" font-weight="700" font-family="Georgia,serif" font-size="9" fill="#2e3a50">Abstract—</text>
+<rect x="40" y="128" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="134" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="140" width="107" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="146" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="152" width="80" height="2.4" rx="1.2" fill="#b9bec6"/>
+<text x="101" y="167" text-anchor="middle" font-family="Georgia,serif" font-weight="700" font-size="8" fill="#2e3a50">I. INTRODUCTION</text>
+<rect x="40" y="175" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="181" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="187" width="107" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="193" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="199" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="205" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="211" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="217" width="107" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="223" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="40" y="229" width="80" height="2.4" rx="1.2" fill="#b9bec6"/>
+<text x="244" y="121" text-anchor="middle" font-family="Georgia,serif" font-weight="700" font-size="8" fill="#2e3a50">II. METHODS</text>
+<rect x="182" y="128" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="134" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="140" width="107" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="146" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="152" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="158" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="164" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="170" width="80" height="2.4" rx="1.2" fill="#b9bec6"/>
+<rect x="182" y="181" width="123" height="32" rx="2" fill="#e9eef8"/>
+<path d="M193 204l13-10 16 5 15-9 15 6 14-12 24 5" stroke="#547ad7" stroke-width="1.6" fill="none"/>
+<text x="244" y="225" text-anchor="middle" font-family="Georgia,serif" font-size="8" fill="#2e3a50">Fig. 1. Example chart</text>
+<rect x="182" y="234" width="123" height="2.4" rx="1.2" fill="#b9bec6"/><rect x="182" y="240" width="80" height="2.4" rx="1.2" fill="#b9bec6"/>
+</g>
+<text x="560" y="516" text-anchor="middle" fill="#54637c" font-size="12">Conceptual layout illustration · fictional research content</text>
+</g></svg>
